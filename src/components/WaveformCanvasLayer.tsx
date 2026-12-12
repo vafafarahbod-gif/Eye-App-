@@ -1,179 +1,159 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import {
+  renderWaterfallWithCrtPostFx,
+  WaterfallBloomTintPreset,
+  WaterfallBufferPipeline,
+  WaterfallWaveformProfileId,
+} from '../simulation/waterfallPostFx';
 import { EngineFrameSnapshot } from '../webgl/OpticalCoreEngine';
 
+export interface WaterfallFxConfig {
+  bloomIntensity: number;
+  waterfallGlowBoost: number;
+  waterfallPersistence: number;
+  waterfallScanlineWake: number;
+  waterfallBloomTintPreset: WaterfallBloomTintPreset;
+  waterfallBloomTintMix: number;
+  waterfallWaveformProfile: WaterfallWaveformProfileId;
+}
+
 export interface WaveformCanvasHandle {
-  renderFrame: (snapshot: EngineFrameSnapshot, energyIntensity: number) => void;
+  renderFrame: (
+    snapshot: EngineFrameSnapshot,
+    energyIntensity: number,
+    fx?: WaterfallFxConfig,
+  ) => void;
 }
 
 const CANVAS_SIZE = 1000;
 const WF_COLS = 84;
 const WF_ROWS = 40;
 
-/**
- * Maps normalized spectral magnitude [0..1] to the authentic Aethel Optical Core palette:
- * deep navy -> steel -> electric cyan -> ice blue -> champagne gold -> warm amber -> optical white.
- */
-function spectralColorRGBA(val: number): [number, number, number, number] {
-  const v = Math.max(0, Math.min(1, val));
-  if (v < 0.14) {
-    return [7, 13, 19, Math.round(v * 520)];
-  }
-  if (v < 0.42) {
-    const t = (v - 0.14) / 0.28;
-    return [
-      Math.round(16 + t * (54 - 16)),
-      Math.round(36 + t * (212 - 36)),
-      Math.round(48 + t * (255 - 48)),
-      Math.round(90 + t * 115),
-    ];
-  }
-  if (v < 0.72) {
-    const t = (v - 0.42) / 0.30;
-    return [
-      Math.round(54 + t * (216 - 54)),
-      Math.round(212 + t * (189 - 212)),
-      Math.round(255 + t * (134 - 255)),
-      Math.round(205 + t * 35),
-    ];
-  }
-  const t = (v - 0.72) / 0.28;
-  return [
-    Math.round(216 + t * (255 - 216)),
-    Math.round(189 + t * (196 - 189)),
-    Math.round(134 + t * (92 - 134)),
-    Math.round(240 + t * 15),
-  ];
-}
-
 export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
   function WaveformCanvasLayer(_props, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const waterfallBufferRef = useRef<HTMLCanvasElement | null>(null);
-    const waterfallImageRef = useRef<ImageData | null>(null);
+    const pipelineRef = useRef<WaterfallBufferPipeline | null>(null);
+    const lastProfileRef = useRef<WaterfallWaveformProfileId>('harmonic-resonance');
     const lastWaterfallStepRef = useRef(0);
 
-    // Pre-allocate offscreen waterfall spectrogram buffer once
+    // Pre-allocate multi-pass glow emission & scanline persistence waterfall pipeline once
     useEffect(() => {
-      const off = document.createElement('canvas');
-      off.width = WF_COLS;
-      off.height = WF_ROWS;
-      const octx = off.getContext('2d');
-      if (octx) {
-        const img = octx.createImageData(WF_COLS, WF_ROWS);
-        // Seed initial history rows so the waterfall is immediately rich on first paint
-        for (let row = 0; row < WF_ROWS; row++) {
-          const fakeT = -row * 0.045;
-          for (let col = 0; col < WF_COLS; col++) {
-            const f = col / (WF_COLS - 1);
-            const ridgeA = Math.exp(-Math.pow((f - (0.28 + 0.14 * Math.sin(fakeT * 1.1))) * 9.5, 2));
-            const ridgeB = Math.exp(-Math.pow((f - (0.66 + 0.12 * Math.cos(fakeT * 0.85))) * 11.0, 2));
-            const ripple = 0.22 * (0.5 + 0.5 * Math.sin(f * 26 + fakeT * 4.2));
-            const val = Math.min(1, ridgeA * 0.72 + ridgeB * 0.64 + ripple * 0.45);
-            const [r, g, b, a] = spectralColorRGBA(val);
-            const idx = (row * WF_COLS + col) * 4;
-            img.data[idx] = r;
-            img.data[idx + 1] = g;
-            img.data[idx + 2] = b;
-            img.data[idx + 3] = a;
-          }
-        }
-        octx.putImageData(img, 0, 0);
-        waterfallBufferRef.current = off;
-        waterfallImageRef.current = img;
-      }
+      const pipeline = new WaterfallBufferPipeline(WF_COLS, WF_ROWS);
+      pipeline.seed(0, 0, 0, 1.0, 0.78, 'harmonic-resonance');
+      pipelineRef.current = pipeline;
       return () => {
-        waterfallBufferRef.current = null;
-        waterfallImageRef.current = null;
+        pipelineRef.current = null;
       };
     }, []);
 
     useImperativeHandle(ref, () => ({
-      renderFrame(snapshot: EngineFrameSnapshot, energyIntensity: number) {
+      renderFrame(
+        snapshot: EngineFrameSnapshot,
+        energyIntensity: number,
+        fx?: WaterfallFxConfig,
+      ) {
         const canvas = canvasRef.current;
         if (!canvas) return;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
+        const bloomIntensity = fx?.bloomIntensity ?? 0.32;
+        const waterfallGlowBoost = fx?.waterfallGlowBoost ?? 1.35;
+        const waterfallPersistence = fx?.waterfallPersistence ?? 0.78;
+        const waterfallScanlineWake = fx?.waterfallScanlineWake ?? 0.72;
+        const bloomTintPreset = fx?.waterfallBloomTintPreset ?? 'optical';
+        const bloomTintMix = fx?.waterfallBloomTintMix ?? 0.55;
+        const waveformProfile = fx?.waterfallWaveformProfile ?? 'harmonic-resonance';
+
         const t = snapshot.simTime;
         const boost = 1 + snapshot.coreActiveBlend * 0.45;
         const intensity = Math.min(1.6, energyIntensity * boost);
 
-        // Advance real-time spectral frequency waterfall spectrogram (~30 rows/sec)
-        const wfCanvas = waterfallBufferRef.current;
-        const wfImg = waterfallImageRef.current;
+        // Advance real-time spectral frequency waterfall, persistence trails & emission mask (~30 rows/sec)
+        const pipeline = pipelineRef.current;
         const nowMs = performance.now();
-        if (wfCanvas && wfImg && nowMs - lastWaterfallStepRef.current >= 32) {
+        if (pipeline && waveformProfile !== lastProfileRef.current) {
+          lastProfileRef.current = waveformProfile;
+          pipeline.seed(
+            t,
+            snapshot.outerRingVelocityDeg,
+            snapshot.coreActiveBlend,
+            energyIntensity,
+            waterfallPersistence,
+            waveformProfile,
+          );
           lastWaterfallStepRef.current = nowMs;
-          const data = wfImg.data;
-          const rowBytes = WF_COLS * 4;
-          // Shift existing waterfall history down by 1 row
-          data.copyWithin(rowBytes, 0, data.length - rowBytes);
-
-          // Synthesize fresh top spectral row reactive to core energy, pulse shockwave, and outer-ring velocity
-          const dopplerShift = Math.max(-0.22, Math.min(0.22, snapshot.outerRingVelocityDeg / 260));
-          const ringExcite = Math.min(0.45, Math.abs(snapshot.outerRingVelocityDeg) / 140);
-          const pulseExcite = snapshot.pulseStrength * 0.55;
-
-          for (let col = 0; col < WF_COLS; col++) {
-            const f = col / (WF_COLS - 1);
-            const c1 = 0.28 + 0.14 * Math.sin(t * 1.15) + dopplerShift * 0.55;
-            const c2 = 0.65 + 0.13 * Math.cos(t * 0.88 + 0.7) - dopplerShift * 0.45;
-            const c3 = 0.48 + 0.24 * Math.sin(t * 2.3 + snapshot.ringAngles.circuit);
-
-            const ridge1 = Math.exp(-Math.pow((f - c1) * 9.5, 2)) * (0.68 + snapshot.coreActiveBlend * 0.25);
-            const ridge2 = Math.exp(-Math.pow((f - c2) * 11.0, 2)) * (0.62 + ringExcite * 0.5);
-            const ridge3 = Math.exp(-Math.pow((f - c3) * 18.0, 2)) * (0.38 + pulseExcite);
-            const noise = 0.16 * (0.5 + 0.5 * Math.sin(f * 41.0 + t * 6.8) * Math.cos(f * 17.0 - t * 3.9));
-
-            const mag = Math.min(
-              1,
-              (ridge1 + ridge2 + ridge3 + noise) * Math.min(1.35, 0.78 + energyIntensity * 0.28),
-            );
-            const [r, g, b, a] = spectralColorRGBA(mag);
-            const idx = col * 4;
-            data[idx] = r;
-            data[idx + 1] = g;
-            data[idx + 2] = b;
-            data[idx + 3] = a;
-          }
-          const octx = wfCanvas.getContext('2d');
-          octx?.putImageData(wfImg, 0, 0);
+        } else if (pipeline && nowMs - lastWaterfallStepRef.current >= 32) {
+          lastWaterfallStepRef.current = nowMs;
+          pipeline.pushRow({
+            cols: WF_COLS,
+            simTime: t,
+            outerRingVelocityDeg: snapshot.outerRingVelocityDeg,
+            circuitAngle: snapshot.ringAngles.circuit,
+            coreActiveBlend: snapshot.coreActiveBlend,
+            pulseStrength: snapshot.pulseStrength,
+            energyIntensity,
+            persistence: waterfallPersistence,
+            profile: waveformProfile,
+          });
         }
 
         ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
         ctx.save();
 
         // 0. Real-Time Spectral Frequency Waterfall Analysis Canvas Layer in Bottom Instrumentation Module
-        // Embedded cleanly inside the lower-center-left & lower-center-right analytical chart bays
-        if (wfCanvas) {
-          // Primary Bottom-Left/Center Spectral Waterfall Spectrogram Bay (below 303743390 / Ranney Points)
+        // Multi-pass phosphor glow emission shader with real-time bloom color tinting & persistence trails
+        if (pipeline) {
+          // Primary Bottom-Left/Center Spectral Waterfall CRT Bay (below 303743390 / Ranney Points)
           ctx.save();
           ctx.translate(396, 892);
           ctx.rotate((19 * Math.PI) / 180);
-          ctx.globalAlpha = 0.78;
-          ctx.fillStyle = 'rgba(6, 13, 20, 0.76)';
-          ctx.fillRect(-35, -14, 70, 28);
-          ctx.drawImage(wfCanvas, -34, -13, 68, 26);
-          // Precision calibrated frequency gridlines & subtle metallic hairline bezel
-          ctx.strokeStyle = 'rgba(140, 232, 255, 0.34)';
-          ctx.lineWidth = 0.7;
-          ctx.strokeRect(-34.5, -13.5, 69, 27);
-          ctx.beginPath();
-          for (let gx = -17; gx <= 17; gx += 17) {
-            ctx.moveTo(gx, -13);
-            ctx.lineTo(gx, 13);
-          }
-          ctx.strokeStyle = 'rgba(216, 189, 134, 0.18)';
-          ctx.lineWidth = 0.5;
-          ctx.stroke();
+          renderWaterfallWithCrtPostFx(ctx, pipeline, {
+            x: -35,
+            y: -14,
+            width: 70,
+            height: 28,
+            simTime: t,
+            bloomIntensity,
+            energyIntensity,
+            coreActiveBlend: snapshot.coreActiveBlend,
+            outerRingVelocityDeg: snapshot.outerRingVelocityDeg,
+            waterfallGlowBoost,
+            waterfallPersistence,
+            waterfallScanlineWake,
+            bloomTintPreset,
+            bloomTintMix,
+            scanlinePitchPx: 1.75,
+            opacity: 0.94,
+            showGraticule: true,
+            cornerRadius: 1.8,
+          });
           ctx.restore();
 
-          // Companion Bottom-Right Harmonic Waterfall Strip (integrated behind the amber peak recorder)
+          // Companion Bottom-Right Harmonic Waterfall CRT Strip (integrated behind the amber peak recorder)
           ctx.save();
           ctx.translate(631, 871);
           ctx.rotate((-11 * Math.PI) / 180);
-          ctx.globalAlpha = 0.42;
-          ctx.drawImage(wfCanvas, -22, -13, 44, 27);
+          renderWaterfallWithCrtPostFx(ctx, pipeline, {
+            x: -22,
+            y: -13,
+            width: 44,
+            height: 27,
+            simTime: t + 0.85,
+            bloomIntensity: bloomIntensity * 0.8,
+            energyIntensity,
+            coreActiveBlend: snapshot.coreActiveBlend,
+            outerRingVelocityDeg: snapshot.outerRingVelocityDeg,
+            waterfallGlowBoost: waterfallGlowBoost * 0.68,
+            waterfallPersistence,
+            waterfallScanlineWake,
+            bloomTintPreset,
+            bloomTintMix,
+            scanlinePitchPx: 1.8,
+            opacity: 0.52,
+            showGraticule: false,
+            cornerRadius: 1.4,
+          });
           ctx.restore();
         }
 

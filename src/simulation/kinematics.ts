@@ -1,5 +1,9 @@
 import { INTERACTIVE_RINGS, RingSpec } from './instruments';
 import { DEFAULT_OUTER_RING_CONFIG, OuterRingConfig } from './outerRingPhysics';
+import {
+  WaterfallBloomTintPreset,
+  WaterfallWaveformProfileId,
+} from './waterfallPostFx';
 
 export type RenderQuality = 'auto' | 'high' | 'medium' | 'low';
 
@@ -12,6 +16,12 @@ export interface HudSettings {
   ringRotationSpeed: number; // 0.0 .. 2.5
   quality: RenderQuality;
   parallaxIntensity: number; // 0.0 .. 1.5
+  waterfallGlowBoost: number; // 0.3 .. 2.2
+  waterfallPersistence: number; // 0.0 .. 1.0
+  waterfallScanlineWake: number; // 0.0 .. 1.0
+  waterfallBloomTintPreset: WaterfallBloomTintPreset;
+  waterfallBloomTintMix: number; // 0.0 .. 1.0
+  waterfallWaveformProfile: WaterfallWaveformProfileId;
 
   // Audio controls
   soundEnabled: boolean; // master unmuted state (kept synced with !muted)
@@ -43,6 +53,12 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   ringRotationSpeed: 1.0,
   quality: 'auto',
   parallaxIntensity: 0.65,
+  waterfallGlowBoost: 1.35,
+  waterfallPersistence: 0.78,
+  waterfallScanlineWake: 0.72,
+  waterfallBloomTintPreset: 'optical',
+  waterfallBloomTintMix: 0.55,
+  waterfallWaveformProfile: 'harmonic-resonance',
 
   soundEnabled: true,
   muted: false,

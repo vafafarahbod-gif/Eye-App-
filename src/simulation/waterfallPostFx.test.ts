@@ -1,0 +1,253 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyBloomTintToPixelBuffer,
+  computeBloomThresholdRGBA,
+  computeCrtTelemetry,
+  computeMultiPassEmissionAlphas,
+  computePersistenceTrailRGBA,
+  computeScanlineWakeIntensity,
+  computeSpectralRow,
+  getWaterfallWaveformProfile,
+  resolvePhosphorDecayParams,
+  resolveRealtimeBloomTint,
+  spectralColorRGBA,
+  stepPersistenceField,
+  WATERFALL_WAVEFORM_PROFILES,
+} from './waterfallPostFx';
+
+test('computeSpectralRow produces bounded normalized bins responsive to ring velocity and core energy', () => {
+  const calm = computeSpectralRow({
+    cols: 64,
+    simTime: 2.5,
+    outerRingVelocityDeg: 0,
+    circuitAngle: 0.4,
+    coreActiveBlend: 0,
+    pulseStrength: 0,
+    energyIntensity: 1.0,
+  });
+  const energized = computeSpectralRow({
+    cols: 64,
+    simTime: 2.5,
+    outerRingVelocityDeg: 180,
+    circuitAngle: 0.4,
+    coreActiveBlend: 1,
+    pulseStrength: 0.8,
+    energyIntensity: 1.4,
+  });
+
+  assert.equal(calm.length, 64);
+  let calmSum = 0;
+  let energizedSum = 0;
+  for (let i = 0; i < calm.length; i++) {
+    assert.ok(calm[i] >= 0 && calm[i] <= 1);
+    assert.ok(energized[i] >= 0 && energized[i] <= 1);
+    calmSum += calm[i];
+    energizedSum += energized[i];
+  }
+  assert.ok(energizedSum > calmSum, 'energized state should raise total spectral power');
+});
+
+test('all 6 scientific waveform profiles produce bounded, distinct spectral fingerprints', () => {
+  assert.equal(WATERFALL_WAVEFORM_PROFILES.length, 6);
+  const snapshots: Float32Array[] = [];
+
+  for (const spec of WATERFALL_WAVEFORM_PROFILES) {
+    assert.equal(getWaterfallWaveformProfile(spec.id).bandLabel, spec.bandLabel);
+    const row = computeSpectralRow({
+      cols: 84,
+      simTime: 1.25,
+      outerRingVelocityDeg: 0,
+      circuitAngle: 0.2,
+      coreActiveBlend: 0.2,
+      pulseStrength: 0,
+      energyIntensity: 1.0,
+      profile: spec.id,
+    });
+    assert.equal(row.length, 84);
+    let maxVal = 0;
+    for (let i = 0; i < row.length; i++) {
+      assert.ok(row[i] >= 0 && row[i] <= 1, `${spec.id} bin ${i} out of [0..1]`);
+      if (row[i] > maxVal) maxVal = row[i];
+    }
+    assert.ok(maxVal > 0.45, `${spec.id} should emit a visible spectral peak`);
+    snapshots.push(row);
+  }
+
+  // Verify quantum-comb exhibits crisp peak-to-trough tooth separation
+  const comb = computeSpectralRow({
+    cols: 96,
+    simTime: 0.4,
+    outerRingVelocityDeg: 0,
+    circuitAngle: 0,
+    coreActiveBlend: 0,
+    pulseStrength: 0,
+    energyIntensity: 1.0,
+    profile: 'quantum-comb',
+  });
+  let peaks = 0;
+  for (let i = 2; i < comb.length - 2; i++) {
+    if (comb[i] > 0.5 && comb[i] >= comb[i - 1] && comb[i] >= comb[i + 1]) {
+      peaks++;
+    }
+  }
+  assert.ok(peaks >= 5, `quantum-comb should resolve distinct mode-locked teeth, found ${peaks}`);
+
+  // Verify magnetospheric-chorus preserves its 0.5 f_ce spectral gap at center
+  const chorus = computeSpectralRow({
+    cols: 84,
+    simTime: 0.35,
+    outerRingVelocityDeg: 0,
+    circuitAngle: 0,
+    coreActiveBlend: 0,
+    pulseStrength: 0,
+    energyIntensity: 1.0,
+    profile: 'magnetospheric-chorus',
+  });
+  const centerGap = chorus[Math.floor(chorus.length / 2)];
+  const bandPeak = Math.max(...chorus);
+  assert.ok(centerGap < bandPeak * 0.25, 'magnetospheric chorus must maintain dark 0.5 f_ce gap');
+
+  // Verify no two profiles collapse to identical spectra
+  for (let a = 0; a < snapshots.length; a++) {
+    for (let b = a + 1; b < snapshots.length; b++) {
+      let diff = 0;
+      for (let i = 0; i < snapshots[a].length; i++) {
+        diff += Math.abs(snapshots[a][i] - snapshots[b][i]);
+      }
+      assert.ok(diff > 2.5, `profiles ${a} and ${b} should be spectrally distinct`);
+    }
+  }
+});
+
+test('resolvePhosphorDecayParams maps persistence and scanline wake sliders monotonically and safely', () => {
+  const low = resolvePhosphorDecayParams(0, 0);
+  const mid = resolvePhosphorDecayParams(0.5, 0.5);
+  const high = resolvePhosphorDecayParams(1, 1);
+
+  assert.ok(low.verticalDecay < mid.verticalDecay && mid.verticalDecay < high.verticalDecay);
+  assert.ok(low.inPlaceDecay < mid.inPlaceDecay && mid.inPlaceDecay < high.inPlaceDecay);
+  assert.ok(low.trailOpacityScale < high.trailOpacityScale);
+  assert.ok(low.wakeSpanNorm < mid.wakeSpanNorm && mid.wakeSpanNorm < high.wakeSpanNorm);
+  assert.ok(low.wakeIntensityScale < high.wakeIntensityScale);
+  assert.ok(high.verticalDecay < 1 && high.inPlaceDecay < 1);
+});
+
+test('resolveRealtimeBloomTint differentiates presets, shifts smoothly in adaptive mode, and responds to Doppler velocity', () => {
+  const cyan = resolveRealtimeBloomTint('cyan', 0, 0, 0);
+  const amber = resolveRealtimeBloomTint('amber', 0, 0, 0);
+  const emerald = resolveRealtimeBloomTint('emerald', 0, 0, 0);
+  const violet = resolveRealtimeBloomTint('violet', 0, 0, 0);
+
+  assert.ok(cyan.corona.b > cyan.corona.r, 'cyan corona should be blue-dominant');
+  assert.ok(amber.corona.r > amber.corona.b, 'amber corona should be red/orange-dominant');
+  assert.ok(emerald.corona.g > emerald.corona.r && emerald.corona.g > emerald.corona.b, 'emerald corona should be green-dominant');
+  assert.ok(violet.corona.b > violet.corona.g && violet.corona.r > violet.corona.g, 'violet corona should be purple/violet');
+
+  // Adaptive preset cycles color over time
+  const adaptT0 = resolveRealtimeBloomTint('adaptive', 0, 0, 0);
+  const adaptT8 = resolveRealtimeBloomTint('adaptive', 8.0, 0, 0);
+  assert.notDeepEqual(adaptT0.corona, adaptT8.corona, 'adaptive preset should evolve hue continuously over time');
+
+  // Doppler clockwise warms corona; counterclockwise cools corona
+  const cw = resolveRealtimeBloomTint('optical', 0, 180, 0);
+  const ccw = resolveRealtimeBloomTint('optical', 0, -180, 0);
+  assert.ok(cw.corona.r > ccw.corona.r, 'clockwise outer-ring rotation should apply warm Doppler tint shift');
+  assert.ok(ccw.corona.b >= cw.corona.b, 'counterclockwise rotation should preserve cool cyan shift');
+});
+
+test('applyBloomTintToPixelBuffer preserves zero-alpha pixels and shifts emissive hue proportionally to tintMix', () => {
+  const src = new Uint8ClampedArray([
+    0, 0, 0, 0, // transparent dark pixel
+    40, 210, 255, 220, // bright cyan emission pixel
+  ]);
+  const dstZero = new Uint8ClampedArray(src.length);
+  const dstFull = new Uint8ClampedArray(src.length);
+  const amberTint = { r: 255, g: 145, b: 36 };
+
+  applyBloomTintToPixelBuffer(src, dstZero, amberTint, 0);
+  applyBloomTintToPixelBuffer(src, dstFull, amberTint, 1);
+
+  // Transparent pixel stays strictly zeroed
+  assert.deepEqual(Array.from(dstFull.slice(0, 4)), [0, 0, 0, 0]);
+  // Zero mix preserves original source color
+  assert.deepEqual(Array.from(dstZero.slice(4, 8)), [40, 210, 255, 220]);
+  // Full amber mix shifts cyan emission decisively toward warm amber while preserving alpha
+  assert.ok(dstFull[4] > 180 && dstFull[4] > dstFull[6], 'full amber tint should shift red channel above blue');
+  assert.equal(dstFull[7], 220, 'alpha channel must be preserved identically');
+});
+
+test('stepPersistenceField creates scrolling phosphor trails and in-place decaying afterglow', () => {
+  const cols = 4;
+  const rows = 4;
+  const field = new Float32Array(cols * rows);
+
+  stepPersistenceField(field, new Float32Array([0, 1.0, 0, 0]), cols, rows, 0.9, 0.8);
+  assert.equal(field[1], 1.0);
+
+  stepPersistenceField(field, new Float32Array([0, 0, 0, 0]), cols, rows, 0.9, 0.8);
+  assert.ok(field[1] > 0.7 && field[1] < 0.85);
+  assert.ok(field[cols + 1] > 0.85 && field[cols + 1] <= 0.95);
+
+  for (let i = 0; i < 60; i++) {
+    stepPersistenceField(field, new Float32Array([0, 0, 0, 0]), cols, rows, 0.9, 0.8);
+  }
+  assert.ok(field[1] < 0.02);
+});
+
+test('computePersistenceTrailRGBA emits cool cyan-teal tails and warm golden lingering peaks', () => {
+  assert.deepEqual(computePersistenceTrailRGBA(0.1), [0, 0, 0, 0]);
+
+  const coolTail = computePersistenceTrailRGBA(0.45);
+  assert.ok(coolTail[2] > coolTail[0] && coolTail[3] > 20);
+
+  const hotCore = computePersistenceTrailRGBA(0.95);
+  assert.ok(hotCore[0] > 200 && hotCore[1] > 190 && hotCore[3] > 140);
+});
+
+test('computeScanlineWakeIntensity peaks right behind moving beam and tapers exponentially', () => {
+  const atBeam = computeScanlineWakeIntensity(0.499, 0.5, 0.34);
+  const midWake = computeScanlineWakeIntensity(0.38, 0.5, 0.34);
+  const farAhead = computeScanlineWakeIntensity(0.65, 0.5, 0.34);
+
+  assert.ok(atBeam > 0.9);
+  assert.ok(midWake > 0.1 && midWake < atBeam);
+  assert.equal(farAhead, 0);
+
+  const wrappedWake = computeScanlineWakeIntensity(0.95, 0.05, 0.34);
+  assert.ok(wrappedWake > 0.15);
+});
+
+test('computeBloomThresholdRGBA isolates dark pixels and emits saturated cyan/gold bloom for bright peaks', () => {
+  const dark = computeBloomThresholdRGBA(0.18);
+  assert.deepEqual(dark, [0, 0, 0, 0]);
+
+  const cyanPeak = computeBloomThresholdRGBA(0.48);
+  assert.ok(cyanPeak[2] === 255 && cyanPeak[0] < 80 && cyanPeak[3] > 30);
+
+  const goldPeak = computeBloomThresholdRGBA(0.92);
+  assert.ok(goldPeak[0] > 240 && goldPeak[1] > 190 && goldPeak[2] < 120 && goldPeak[3] > 180);
+});
+
+test('spectralColorRGBA spans deep navy through cyan to champagne gold without out-of-range channels', () => {
+  for (const sample of [-0.2, 0, 0.1, 0.3, 0.55, 0.85, 1.2]) {
+    const [r, g, b, a] = spectralColorRGBA(sample);
+    for (const ch of [r, g, b, a]) {
+      assert.ok(ch >= 0 && ch <= 255);
+    }
+  }
+});
+
+test('computeCrtTelemetry and computeMultiPassEmissionAlphas respond to waterfallGlowBoost and persistence', () => {
+  const subtle = computeCrtTelemetry(1.2, 0.32, 1.0, 0, 0.6);
+  const boosted = computeCrtTelemetry(1.2, 0.32, 1.0, 0, 1.8);
+
+  assert.ok(boosted.bloomGain > subtle.bloomGain);
+
+  const lowPersist = computeMultiPassEmissionAlphas(boosted, 0.92, 0.1);
+  const highPersist = computeMultiPassEmissionAlphas(boosted, 0.92, 0.95);
+  assert.ok(highPersist.persistenceTrailAlpha > lowPersist.persistenceTrailAlpha);
+  assert.ok(highPersist.tightCoreAlpha > highPersist.midCoronaAlpha);
+  assert.ok(highPersist.midCoronaAlpha > highPersist.wideHalationAlpha);
+  assert.ok(highPersist.hotCoreOverdriveAlpha > 0.2);
+});

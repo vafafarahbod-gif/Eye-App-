@@ -138,7 +138,15 @@ export default function App() {
             `perspective(1400px) scale(${sc}) translate(${tx}%, ${ty}%) rotateY(${rotY}deg) rotateX(${rotX}deg)`;
         }
 
-        waveformRef.current?.renderFrame(snapshot, settingsRef.current.energyIntensity);
+        waveformRef.current?.renderFrame(snapshot, settingsRef.current.energyIntensity, {
+          bloomIntensity: settingsRef.current.bloomIntensity,
+          waterfallGlowBoost: settingsRef.current.waterfallGlowBoost,
+          waterfallPersistence: settingsRef.current.waterfallPersistence,
+          waterfallScanlineWake: settingsRef.current.waterfallScanlineWake,
+          waterfallBloomTintPreset: settingsRef.current.waterfallBloomTintPreset,
+          waterfallBloomTintMix: settingsRef.current.waterfallBloomTintMix,
+          waterfallWaveformProfile: settingsRef.current.waterfallWaveformProfile,
+        });
         svgRef.current?.updateFrame(snapshot, orbitBoostAnglesRef.current);
 
         // Update continuous spatial ambience & servo/friction modulation (~20 Hz)
@@ -739,6 +747,14 @@ export default function App() {
       <InstrumentInspector
         instrument={selectedInstrument}
         coreActive={coreActive}
+        bloomIntensity={settings.bloomIntensity}
+        energyIntensity={settings.energyIntensity}
+        waterfallGlowBoost={settings.waterfallGlowBoost}
+        waterfallPersistence={settings.waterfallPersistence}
+        waterfallScanlineWake={settings.waterfallScanlineWake}
+        waterfallBloomTintPreset={settings.waterfallBloomTintPreset}
+        waterfallBloomTintMix={settings.waterfallBloomTintMix}
+        waterfallWaveformProfile={settings.waterfallWaveformProfile}
         simTimeRef={simTimeRef}
         outerRingVelocityRef={outerRingVelocityRef}
         onClose={() => setSelectedInstrument(null)}
@@ -746,6 +762,9 @@ export default function App() {
           selectedInstrument?.id === 'central-core' ? handleCorePulseToggle : handleCorePingOnly
         }
         onSpinOrbit={handleSpinOrbit}
+        onSelectWaveformProfile={(profile) =>
+          handleChangeSettings({ waterfallWaveformProfile: profile })
+        }
         onUiButtonSound={handleUiButtonSound}
         onGraphHoverSound={handleGraphHoverSound}
       />

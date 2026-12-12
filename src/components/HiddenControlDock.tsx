@@ -11,6 +11,10 @@ import {
 } from 'lucide-react';
 import { UiButtonPhase } from '../simulation/audio';
 import { HudSettings, RenderQuality } from '../simulation/kinematics';
+import {
+  WATERFALL_WAVEFORM_PROFILES,
+  WaterfallBloomTintPreset,
+} from '../simulation/waterfallPostFx';
 
 interface HiddenControlDockProps {
   open: boolean;
@@ -38,6 +42,19 @@ const QUALITY_OPTIONS: { value: RenderQuality; label: string }[] = [
 ];
 
 const SNAP_OPTIONS = [0.5, 1, 2.5, 5, 15];
+
+const BLOOM_TINT_OPTIONS: {
+  value: WaterfallBloomTintPreset;
+  label: string;
+  swatch: string;
+}[] = [
+  { value: 'optical', label: 'Optical', swatch: '#36D4FF' },
+  { value: 'adaptive', label: 'Adaptive', swatch: 'linear-gradient(135deg,#36D4FF,#FFA43A,#3EE89B)' },
+  { value: 'cyan', label: 'Cryo', swatch: '#58E4FF' },
+  { value: 'amber', label: 'Amber', swatch: '#FFA43A' },
+  { value: 'emerald', label: 'Phosphor', swatch: '#3EE89B' },
+  { value: 'violet', label: 'Plasma', swatch: '#9A74FF' },
+];
 
 export function HiddenControlDock({
   open,
@@ -452,6 +469,113 @@ export function HiddenControlDock({
               display={`${Math.round(settings.parallaxIntensity * 100)}%`}
               onChange={(v) => onChangeSettings({ parallaxIntensity: v })}
             />
+          </div>
+
+          {/* Spectral Waterfall CRT Glow, Real-Time Bloom Color Tinting, Waveform Profiles & Persistence */}
+          <div className="mt-3.5 border-t border-[#B5C2C8]/12 pt-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-hud-mono text-[11px] tracking-wider text-[#8CE8FF]">
+                Spectral Waterfall CRT
+              </span>
+              <div className="flex flex-wrap items-center gap-1 rounded-md bg-[#0C1722] p-0.5" role="group" aria-label="Bloom color tint">
+                {BLOOM_TINT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-pressed={settings.waterfallBloomTintPreset === opt.value}
+                    {...btnBind(`tint-${opt.value}`)}
+                    onClick={() => {
+                      onUiButtonSound(`tint-${opt.value}`, 'activate');
+                      onChangeSettings({ waterfallBloomTintPreset: opt.value });
+                    }}
+                    className={`flex cursor-pointer items-center gap-1.5 rounded px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      settings.waterfallBloomTintPreset === opt.value
+                        ? 'bg-[#20333E] text-[#E8F7FF]'
+                        : 'text-[#B5C2C8] hover:text-[#E8F7FF]'
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ background: opt.swatch }}
+                      aria-hidden="true"
+                    />
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[#B5C2C8]">Frequency Waveform Profile</span>
+              <div
+                className="flex flex-wrap items-center gap-1 rounded-md bg-[#0C1722] p-0.5"
+                role="group"
+                aria-label="Waveform profile"
+              >
+                {WATERFALL_WAVEFORM_PROFILES.map((profile) => (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    aria-pressed={settings.waterfallWaveformProfile === profile.id}
+                    title={`${profile.label} (${profile.bandLabel}) — ${profile.description}`}
+                    {...btnBind(`dock-wf-profile-${profile.id}`)}
+                    onClick={() => {
+                      onUiButtonSound(`dock-wf-profile-${profile.id}`, 'activate');
+                      onChangeSettings({ waterfallWaveformProfile: profile.id });
+                    }}
+                    className={`cursor-pointer rounded px-2 py-0.5 font-hud-mono text-[11px] whitespace-nowrap transition-colors ${
+                      settings.waterfallWaveformProfile === profile.id
+                        ? 'bg-[#20333E] text-[#E8F7FF]'
+                        : 'text-[#B5C2C8] hover:text-[#E8F7FF]'
+                    }`}
+                  >
+                    {profile.shortLabel}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-x-5 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <ControlSlider
+                id="ctrl-wf-glow"
+                label="Waterfall Glow & Bloom"
+                value={settings.waterfallGlowBoost}
+                min={0.3}
+                max={2.2}
+                step={0.05}
+                display={`${Math.round(settings.waterfallGlowBoost * 100)}%`}
+                onChange={(v) => onChangeSettings({ waterfallGlowBoost: v })}
+              />
+              <ControlSlider
+                id="ctrl-wf-tint-mix"
+                label="Bloom Tint Mix"
+                value={settings.waterfallBloomTintMix}
+                min={0}
+                max={1}
+                step={0.02}
+                display={`${Math.round(settings.waterfallBloomTintMix * 100)}%`}
+                onChange={(v) => onChangeSettings({ waterfallBloomTintMix: v })}
+              />
+              <ControlSlider
+                id="ctrl-wf-persistence"
+                label="Phosphor Persistence"
+                value={settings.waterfallPersistence}
+                min={0}
+                max={1}
+                step={0.02}
+                display={`${Math.round(settings.waterfallPersistence * 100)}%`}
+                onChange={(v) => onChangeSettings({ waterfallPersistence: v })}
+              />
+              <ControlSlider
+                id="ctrl-wf-wake"
+                label="Scanline Wake Decay"
+                value={settings.waterfallScanlineWake}
+                min={0}
+                max={1}
+                step={0.02}
+                display={`${Math.round(settings.waterfallScanlineWake * 100)}%`}
+                onChange={(v) => onChangeSettings({ waterfallScanlineWake: v })}
+              />
+            </div>
           </div>
 
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#B5C2C8]/12 pt-3">

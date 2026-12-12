@@ -2,72 +2,174 @@ import { useEffect, useRef, useState } from 'react';
 import { RotateCw, Sparkles, X } from 'lucide-react';
 import { UiButtonPhase } from '../simulation/audio';
 import { evaluateMetric, InstrumentSpec } from '../simulation/instruments';
+import {
+  getWaterfallWaveformProfile,
+  renderWaterfallWithCrtPostFx,
+  WATERFALL_WAVEFORM_PROFILES,
+  WaterfallBloomTintPreset,
+  WaterfallBufferPipeline,
+  WaterfallWaveformProfileId,
+} from '../simulation/waterfallPostFx';
 
 interface InstrumentInspectorProps {
   instrument: InstrumentSpec | null;
   coreActive: boolean;
+  bloomIntensity: number;
+  energyIntensity: number;
+  waterfallGlowBoost: number;
+  waterfallPersistence: number;
+  waterfallScanlineWake: number;
+  waterfallBloomTintPreset: WaterfallBloomTintPreset;
+  waterfallBloomTintMix: number;
+  waterfallWaveformProfile: WaterfallWaveformProfileId;
   simTimeRef: React.RefObject<number>;
   outerRingVelocityRef: React.RefObject<number>;
   onClose: () => void;
   onPulseCore: () => void;
   onSpinOrbit: (id: string) => void;
+  onSelectWaveformProfile: (profile: WaterfallWaveformProfileId) => void;
   onUiButtonSound: (id: string, phase: UiButtonPhase) => void;
   onGraphHoverSound: (xNorm: number, valNorm: number) => void;
 }
 
+const INSP_WF_COLS = 96;
+const INSP_WF_ROWS = 44;
+
 export function InstrumentInspector({
   instrument,
   coreActive,
+  bloomIntensity,
+  energyIntensity,
+  waterfallGlowBoost,
+  waterfallPersistence,
+  waterfallScanlineWake,
+  waterfallBloomTintPreset,
+  waterfallBloomTintMix,
+  waterfallWaveformProfile,
   simTimeRef,
   outerRingVelocityRef,
   onClose,
   onPulseCore,
   onSpinOrbit,
+  onSelectWaveformProfile,
   onUiButtonSound,
   onGraphHoverSound,
 }: InstrumentInspectorProps) {
   const [tickTime, setTickTime] = useState(0);
   const waterfallRef = useRef<HTMLCanvasElement | null>(null);
+  const fxRef = useRef({
+    bloomIntensity,
+    energyIntensity,
+    waterfallGlowBoost,
+    waterfallPersistence,
+    waterfallScanlineWake,
+    waterfallBloomTintPreset,
+    waterfallBloomTintMix,
+    waterfallWaveformProfile,
+    coreActive,
+  });
+  fxRef.current = {
+    bloomIntensity,
+    energyIntensity,
+    waterfallGlowBoost,
+    waterfallPersistence,
+    waterfallScanlineWake,
+    waterfallBloomTintPreset,
+    waterfallBloomTintMix,
+    waterfallWaveformProfile,
+    coreActive,
+  };
 
   const isWaterfallModule =
     instrument?.id === 'bottom-histogram-module' ||
     instrument?.id === 'bottom-peak-module' ||
     instrument?.id === 'bottom-stress-curve';
 
-  // Throttled 10 Hz telemetry & inspector waterfall refresh while open
+  // Throttled telemetry & real-time tinted multi-pass CRT inspector waterfall
   useEffect(() => {
     if (!instrument) return;
-    setTickTime(simTimeRef.current ?? 0);
+    const initialT = simTimeRef.current ?? 0;
+    setTickTime(initialT);
+
+    const pipeline = isWaterfallModule ? new WaterfallBufferPipeline(INSP_WF_COLS, INSP_WF_ROWS) : null;
+    let activeProfile = fxRef.current.waterfallWaveformProfile;
+
+    const drawInspectorWaterfall = (simT: number, advanceRow: boolean) => {
+      if (!pipeline || !waterfallRef.current) return;
+      const outCtx = waterfallRef.current.getContext('2d');
+      if (!outCtx) return;
+      const fx = fxRef.current;
+      const ringVel = outerRingVelocityRef.current ?? 0;
+
+      if (fx.waterfallWaveformProfile !== activeProfile) {
+        activeProfile = fx.waterfallWaveformProfile;
+        pipeline.seed(
+          simT,
+          ringVel,
+          fx.coreActive ? 1 : 0,
+          fx.energyIntensity,
+          fx.waterfallPersistence,
+          activeProfile,
+        );
+      } else if (advanceRow) {
+        pipeline.pushRow({
+          cols: INSP_WF_COLS,
+          simTime: simT,
+          outerRingVelocityDeg: ringVel,
+          circuitAngle: simT * 0.35,
+          coreActiveBlend: fx.coreActive ? 1 : 0,
+          pulseStrength: 0,
+          energyIntensity: fx.energyIntensity,
+          persistence: fx.waterfallPersistence,
+          profile: activeProfile,
+        });
+      }
+
+      const w = waterfallRef.current.width;
+      const h = waterfallRef.current.height;
+      outCtx.clearRect(0, 0, w, h);
+      renderWaterfallWithCrtPostFx(outCtx, pipeline, {
+        x: 1,
+        y: 1,
+        width: w - 2,
+        height: h - 2,
+        simTime: simT,
+        bloomIntensity: Math.max(0.32, fx.bloomIntensity),
+        energyIntensity: fx.energyIntensity,
+        coreActiveBlend: fx.coreActive ? 1 : 0,
+        outerRingVelocityDeg: ringVel,
+        waterfallGlowBoost: fx.waterfallGlowBoost,
+        waterfallPersistence: fx.waterfallPersistence,
+        waterfallScanlineWake: fx.waterfallScanlineWake,
+        bloomTintPreset: fx.waterfallBloomTintPreset,
+        bloomTintMix: fx.waterfallBloomTintMix,
+        scanlinePitchPx: 2.2,
+        opacity: 1,
+        showGraticule: true,
+        cornerRadius: 3,
+      });
+    };
+
+    if (pipeline) {
+      const fx = fxRef.current;
+      pipeline.seed(
+        initialT,
+        outerRingVelocityRef.current ?? 0,
+        fx.coreActive ? 1 : 0,
+        fx.energyIntensity,
+        fx.waterfallPersistence,
+        fx.waterfallWaveformProfile,
+      );
+      drawInspectorWaterfall(initialT, false);
+    }
+
     const id = window.setInterval(() => {
       const t = simTimeRef.current ?? 0;
       setTickTime(t);
-
-      // Update magnified live spectral waterfall inside bottom analytical inspector
-      if (isWaterfallModule && waterfallRef.current) {
-        const c = waterfallRef.current;
-        const ctx = c.getContext('2d');
-        if (ctx) {
-          const w = c.width;
-          const h = c.height;
-          ctx.drawImage(c, 0, 0, w, h - 2, 0, 2, w, h - 2);
-          const ringVel = outerRingVelocityRef.current ?? 0;
-          const shift = Math.max(-0.2, Math.min(0.2, ringVel / 220));
-          for (let x = 0; x < w; x += 2) {
-            const f = x / w;
-            const p1 = Math.exp(-Math.pow((f - (0.28 + 0.14 * Math.sin(t * 1.1) + shift)) * 9, 2));
-            const p2 = Math.exp(-Math.pow((f - (0.68 + 0.11 * Math.cos(t * 0.9) - shift)) * 11, 2));
-            const p3 = 0.25 * (0.5 + 0.5 * Math.sin(f * 34 + t * 5.2));
-            const mag = Math.min(1, p1 * 0.78 + p2 * 0.72 + p3 + (coreActive ? 0.16 : 0));
-            const hue = mag > 0.68 ? 38 : 194;
-            const light = Math.round(10 + mag * 64);
-            ctx.fillStyle = `hsl(${hue} 88% ${light}%)`;
-            ctx.fillRect(x, 0, 2, 2);
-          }
-        }
-      }
-    }, 95);
+      drawInspectorWaterfall(t, true);
+    }, 55);
     return () => window.clearInterval(id);
-  }, [coreActive, instrument, isWaterfallModule, outerRingVelocityRef, simTimeRef]);
+  }, [instrument, isWaterfallModule, outerRingVelocityRef, simTimeRef]);
 
   if (!instrument) return null;
 
@@ -122,29 +224,67 @@ export function InstrumentInspector({
 
       <p className="mt-2.5 text-xs leading-relaxed text-[#B5C2C8]">{instrument.summary}</p>
 
-      {/* Interactive Live Waveform or Spectral Waterfall Trace */}
-      {isWaterfallModule ? (
-        <div
-          className="mt-3 rounded border border-[#B5C2C8]/15 bg-[#070E16] p-2"
-          onPointerMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            const xNorm = (e.clientX - rect.left) / Math.max(1, rect.width);
-            const yNorm = 1 - (e.clientY - rect.top) / Math.max(1, rect.height);
-            onGraphHoverSound(xNorm, yNorm);
-          }}
-        >
-          <div className="mb-1 flex items-center justify-between font-hud-mono text-[10px] text-[#8CE8FF]">
-            <span>Spectral Waterfall</span>
-            <span className="text-[#D8BD86]">0.2 – 4.8 THz</span>
+      {/* Interactive Live Waveform or CRT-Post-Processed Spectral Waterfall Trace */}
+      {isWaterfallModule ? (() => {
+        const activeProfileSpec = getWaterfallWaveformProfile(waterfallWaveformProfile);
+        return (
+          <div className="mt-3 rounded border border-[#36D4FF]/22 bg-[#050B11] p-2 shadow-[inset_0_0_14px_rgba(0,0,0,0.72)]">
+            <div className="mb-1 flex items-center justify-between font-hud-mono text-[10px] text-[#8CE8FF]">
+              <span>{activeProfileSpec.label}</span>
+              <span className="text-[#D8BD86]" data-testid="inspector-waterfall-band">
+                {activeProfileSpec.bandLabel}
+              </span>
+            </div>
+            <div
+              onPointerMove={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const xNorm = (e.clientX - rect.left) / Math.max(1, rect.width);
+                const yNorm = 1 - (e.clientY - rect.top) / Math.max(1, rect.height);
+                onGraphHoverSound(xNorm, yNorm);
+              }}
+            >
+              <canvas
+                ref={waterfallRef}
+                width={248}
+                height={66}
+                data-testid="inspector-waterfall-canvas"
+                className="h-[66px] w-full rounded-sm bg-[#040A11]"
+              />
+            </div>
+            <div
+              className="mt-2 grid grid-cols-3 gap-1"
+              role="group"
+              aria-label="Scientific frequency waveform profiles"
+            >
+              {WATERFALL_WAVEFORM_PROFILES.map((profile) => {
+                const active = profile.id === waterfallWaveformProfile;
+                return (
+                  <button
+                    key={profile.id}
+                    type="button"
+                    aria-pressed={active}
+                    title={profile.description}
+                    onMouseEnter={() => onUiButtonSound(`wf-profile-${profile.id}`, 'hover')}
+                    onPointerDown={() => onUiButtonSound(`wf-profile-${profile.id}`, 'press')}
+                    onPointerUp={() => onUiButtonSound(`wf-profile-${profile.id}`, 'release')}
+                    onClick={() => {
+                      onUiButtonSound(`wf-profile-${profile.id}`, 'activate');
+                      onSelectWaveformProfile(profile.id);
+                    }}
+                    className={`cursor-pointer truncate rounded border px-1.5 py-1 font-hud-mono text-[10px] transition-colors ${
+                      active
+                        ? 'border-[#36D4FF]/70 bg-[#143040] text-[#E8F7FF]'
+                        : 'border-[#B5C2C8]/16 bg-[#0A1520] text-[#B5C2C8] hover:border-[#36D4FF]/45 hover:text-[#E8F7FF]'
+                    }`}
+                  >
+                    {profile.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          <canvas
-            ref={waterfallRef}
-            width={240}
-            height={54}
-            className="h-[54px] w-full rounded-sm bg-[#060C12]"
-          />
-        </div>
-      ) : (
+        );
+      })() : (
         <div
           className="mt-3 rounded border border-[#B5C2C8]/12 bg-[#0B1620] px-2.5 py-2"
           onPointerMove={(e) => {
