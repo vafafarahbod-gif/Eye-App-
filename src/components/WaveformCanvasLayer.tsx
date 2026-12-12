@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import {
   renderWaterfallWithCrtPostFx,
+  RgbColor,
   WaterfallBloomTintPreset,
   WaterfallBufferPipeline,
   WaterfallWaveformProfileId,
@@ -14,6 +15,7 @@ export interface WaterfallFxConfig {
   waterfallScanlineWake: number;
   waterfallBurnInEnabled: boolean;
   waterfallBurnInDecay: number;
+  waterfallCustomScanlineRgb: RgbColor | null;
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number;
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -65,6 +67,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         const waterfallScanlineWake = fx?.waterfallScanlineWake ?? 0.72;
         const waterfallBurnInEnabled = fx?.waterfallBurnInEnabled ?? true;
         const waterfallBurnInDecay = fx?.waterfallBurnInDecay ?? 0.72;
+        const customScanlineRgb = fx?.waterfallCustomScanlineRgb ?? null;
         const bloomTintPreset = fx?.waterfallBloomTintPreset ?? 'optical';
         const bloomTintMix = fx?.waterfallBloomTintMix ?? 0.55;
         const waveformProfile = fx?.waterfallWaveformProfile ?? 'harmonic-resonance';
@@ -134,6 +137,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             waterfallBurnInDecay,
             bloomTintPreset,
             bloomTintMix,
+            customScanlineRgb,
             scanlinePitchPx: 1.75,
             opacity: 0.94,
             showGraticule: true,
@@ -162,6 +166,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             waterfallBurnInDecay,
             bloomTintPreset,
             bloomTintMix,
+            customScanlineRgb,
             scanlinePitchPx: 1.8,
             opacity: 0.52,
             showGraticule: false,

@@ -177,6 +177,7 @@ export const radialPulseFragmentShader = /* glsl */ `
   uniform float uCoreActive;
   uniform float uPulseRadius;
   uniform float uPulseStrength;
+  uniform float uQuantumBlend;
   varying vec2 vUv;
 
   float hash11(float p) {
@@ -239,17 +240,49 @@ export const radialPulseFragmentShader = /* glsl */ `
     vec3 iceCol = vec3(0.55, 0.91, 1.0);
     vec3 goldCol = vec3(0.92, 0.72, 0.36);
     vec3 amberCol = vec3(1.0, 0.64, 0.23);
+    vec3 violetCol = vec3(0.58, 0.40, 1.0);
 
     vec3 col = vec3(0.0);
-    col += mix(cyanCol, iceCol, seed) * rayThin * trailOut * cyanZone * 0.58;
-    col += mix(goldCol, amberCol, seed2) * rayThin * trailIn * goldZone * 0.52;
+    float classicalWeight = 1.0 - uQuantumBlend * 0.42;
+    col += mix(cyanCol, iceCol, seed) * rayThin * trailOut * cyanZone * 0.58 * classicalWeight;
+    col += mix(goldCol, amberCol, seed2) * rayThin * trailIn * goldZone * 0.52 * classicalWeight;
     col += mix(cyanCol, goldCol, smoothstep(0.16, 0.27, r)) * (autoRing + clickRing);
     col += iceCol * scanLine * (0.4 + 0.6 * rayThin);
 
-    float intensity = uEnergyIntensity * (0.78 + uCoreActive * 0.42);
+    // Entangled Quantum Superposition standing-wave orbital interference shells & antipodal chords
+    if (uQuantumBlend > 0.002) {
+      // 4 quantized de Broglie standing-wave orbital probability shells (core line + luminous interference halo)
+      float s1 = exp(-pow((r - 0.095) * 85.0, 2.0)) + exp(-pow((r - 0.095) * 32.0, 2.0)) * 0.35;
+      float s2 = exp(-pow((r - 0.145) * 80.0, 2.0)) + exp(-pow((r - 0.145) * 30.0, 2.0)) * 0.35;
+      float s3 = exp(-pow((r - 0.196) * 76.0, 2.0)) + exp(-pow((r - 0.196) * 28.0, 2.0)) * 0.32;
+      float s4 = exp(-pow((r - 0.248) * 72.0, 2.0)) + exp(-pow((r - 0.248) * 26.0, 2.0)) * 0.30;
+      float shellRings = s1 * 0.95 + s2 * 0.90 + s3 * 0.82 + s4 * 0.72;
+
+      // 6-fold spherical-harmonic azimuthal interference lobes + counter-rotating phase beat
+      float harmonicA = pow(0.5 + 0.5 * cos(angle * 6.0 + uTime * 1.25), 2.0);
+      float harmonicB = pow(0.5 + 0.5 * cos(angle * 6.0 - uTime * 1.05 + r * 30.0), 2.0);
+      float standingInterference = (0.38 + 0.62 * harmonicA) * shellRings;
+
+      // Subtle radial probability density wave interference pattern between shells
+      float probField = pow(0.5 + 0.5 * sin(r * 124.0 - uTime * 2.4) * cos(angle * 6.0 + uTime * 0.75), 3.0) * 0.22;
+
+      // 6 diametric Bell-pair entanglement chords connecting opposite spin sectors (invariant under θ + π)
+      float pairRay = pow(abs(cos(angle * 3.0 + uTime * 0.36)), 38.0);
+      float pairWave = 0.45 + 0.55 * sin(r * 74.0 - uTime * 4.2);
+      float entangleChords = pairRay * pairWave * 0.72;
+
+      vec3 cherenkovViolet = vec3(0.66, 0.34, 1.0);
+      vec3 quantumCyan = vec3(0.16, 0.94, 1.0);
+      vec3 qShellCol = mix(quantumCyan, cherenkovViolet, 0.38 + 0.52 * harmonicB);
+      vec3 qChordCol = mix(cherenkovViolet, vec3(0.74, 0.96, 1.0), 0.35 + 0.55 * harmonicA);
+      col += qShellCol * (standingInterference * 0.78 + probField) * uQuantumBlend;
+      col += qChordCol * entangleChords * uQuantumBlend;
+    }
+
+    float intensity = uEnergyIntensity * (0.78 + uCoreActive * 0.42 + uQuantumBlend * 0.22);
     col *= chamberMask * intensity;
 
-    float alpha = clamp(length(col), 0.0, 0.85);
+    float alpha = clamp(length(col), 0.0, 0.92);
     gl_FragColor = vec4(col, alpha);
   }
 `;
@@ -266,15 +299,19 @@ export const particleVertexShader = /* glsl */ `
   uniform float uPulseRadius;
   uniform float uPulseStrength;
   uniform float uRingAngleCircuit;
+  uniform float uQuantumBlend;
 
   attribute float aAngle;
   attribute vec2 aRadiusBounds;
   attribute vec2 aPhaseSpeed;
   attribute float aKind; // 0: cyan out, 1: gold in, 2: white micro-circuit spark, 3: left curved track bead
   attribute float aSize;
+  attribute vec2 aEntangle; // x: shared Bell-pair seed [0..1], y: spin parity (+1 or -1)
 
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vQuantum;
+  varying float vSpinWave;
 
   void main() {
     float phase = aPhaseSpeed.x;
@@ -287,6 +324,8 @@ export const particleVertexShader = /* glsl */ `
     float alpha = 1.0;
     vec3 col = vec3(0.55, 0.91, 1.0);
     float sizeScale = 1.0;
+    float spinWave = 0.0;
+    float localQuantum = 0.0;
 
     if (aKind < 0.5) {
       // Stream 0: Outward cyan / ice-blue energy particles from central core
@@ -322,6 +361,54 @@ export const particleVertexShader = /* glsl */ `
       sizeScale = 1.15;
     }
 
+    // Entangled Quantum Superposition Mode for central core particle streams (aKind < 2.5)
+    if (uQuantumBlend > 0.001 && aKind < 2.5) {
+      localQuantum = uQuantumBlend;
+      float pairSeed = aEntangle.x;
+      float spinSign = aEntangle.y;
+
+      // Quantize radial distribution into 4 discrete de Broglie orbital probability shells
+      float rawShell = floor(pairSeed * 4.0);
+      float shellIdx = spinSign > 0.0 ? rawShell : (3.0 - rawShell);
+      float shellR = 0.092 + shellIdx * 0.052;
+
+      // Shared Bell-pair wavefunction phase drives antipodal superposition tunneling
+      float pairPhase = uTime * (1.85 + pairSeed * 1.45) + pairSeed * 106.814;
+      spinWave = sin(pairPhase) * spinSign;
+      float probAmp = 0.5 + 0.5 * spinWave;
+
+      // Antipodal spin-mirror angle + 6-fold spherical-harmonic standing-wave oscillation
+      float baseEntangleTheta = aAngle + (spinSign < 0.0 ? 3.14159265 : 0.0);
+      float qTheta =
+        baseEntangleTheta +
+        sin(pairPhase * 0.5) * 0.16 * spinSign +
+        uTime * 0.24 * spinSign +
+        cos(pairPhase * 2.0 + phase * 12.0) * 0.035;
+
+      // Radial probability cloud uncertainty around quantized shell + 6-lobe harmonic modulation
+      float cloudSpread = (fract(pairSeed * 37.3 + phase * 11.1) - 0.5) * 0.024;
+      float harmonicLobe = sin(qTheta * 6.0 + uTime * 1.3 * spinSign) * 0.017;
+      float tunnelOffset = cos(pairPhase) * 0.013 * spinSign;
+      float qR = clamp(shellR + harmonicLobe + cloudSpread + tunnelOffset, 0.074, 0.296);
+
+      // Smoothly transition between classical radial flow and entangled quantum orbitals
+      r = mix(r, qR, uQuantumBlend);
+      theta = mix(theta, qTheta, uQuantumBlend);
+
+      // Probability-conserving phase blink: as |↑⟩ tunnels out, antipodal |↓⟩ materializes
+      float quantumAlpha = (0.26 + 0.74 * pow(probAmp, 0.78)) * (0.78 + 0.22 * sin(uTime * 5.2 + pairSeed * 41.0));
+      alpha = mix(alpha, quantumAlpha, uQuantumBlend);
+
+      // Chromatic spin-state interference: |↑⟩ electric quantum cyan-violet, |↓⟩ vivid Cherenkov violet-gold
+      vec3 spinUpCol = mix(vec3(0.16, 0.95, 1.0), vec3(0.68, 0.38, 1.0), 0.32 + 0.58 * (1.0 - probAmp));
+      vec3 spinDownCol = mix(vec3(0.72, 0.30, 1.0), vec3(1.0, 0.82, 0.42), 0.18 + 0.62 * probAmp);
+      vec3 qCol = spinSign > 0.0 ? spinUpCol : spinDownCol;
+      col = mix(col, qCol, uQuantumBlend * 0.95);
+
+      // Expand probability wave-packet diameter so concentric diffraction rings read clearly
+      sizeScale = mix(sizeScale, sizeScale * (1.65 + 0.95 * probAmp), uQuantumBlend);
+    }
+
     // Shockwave surge response
     float waveDist = abs(r - uPulseRadius);
     float waveHit = exp(-waveDist * waveDist * 1100.0) * uPulseStrength;
@@ -330,20 +417,25 @@ export const particleVertexShader = /* glsl */ `
     col = mix(col, vec3(0.91, 0.97, 1.0), waveHit * 0.55);
 
     float worldR = r * 2.0;
-    vec3 worldPos = vec3(cos(theta) * worldR, sin(theta) * worldR, position.z + waveHit * 0.018);
+    float zQuantum = localQuantum * 0.016 * spinWave;
+    vec3 worldPos = vec3(cos(theta) * worldR, sin(theta) * worldR, position.z + waveHit * 0.018 + zQuantum);
 
     vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
     gl_Position = projectionMatrix * mvPosition;
-    gl_PointSize = clamp(aSize * sizeScale * uStageScale * uPixelRatio * (2.6 / max(0.8, -mvPosition.z)), 1.0, 11.0);
+    gl_PointSize = clamp(aSize * sizeScale * uStageScale * uPixelRatio * (2.6 / max(0.8, -mvPosition.z)), 1.0, 16.0);
 
     vColor = col;
     vAlpha = alpha;
+    vQuantum = localQuantum;
+    vSpinWave = spinWave;
   }
 `;
 
 export const particleFragmentShader = /* glsl */ `
   varying vec3 vColor;
   varying float vAlpha;
+  varying float vQuantum;
+  varying float vSpinWave;
 
   void main() {
     vec2 uv = gl_PointCoord - 0.5;
@@ -352,10 +444,14 @@ export const particleFragmentShader = /* glsl */ `
 
     float core = exp(-d2 * 28.0);
     float halo = exp(-d2 * 9.0) * 0.42;
-    float strength = core + halo;
 
-    vec3 col = vColor * (0.85 + core * 0.55);
-    gl_FragColor = vec4(col, strength * vAlpha);
+    // Quantum wave-packet diffraction interference ring around each entangled probability cloud
+    float dist = sqrt(d2);
+    float diffRing = exp(-pow(dist - 0.31, 2.0) * 190.0) * (0.62 + 0.38 * abs(vSpinWave)) * vQuantum;
+    float strength = core + halo + diffRing;
+
+    vec3 col = vColor * (0.90 + core * 0.62 + diffRing * 0.65);
+    gl_FragColor = vec4(col, clamp(strength * vAlpha, 0.0, 1.0));
   }
 `;
 
@@ -380,6 +476,7 @@ export const coreLensFragmentShader = /* glsl */ `
   uniform float uCoreActive;
   uniform float uCoreHover;
   uniform float uEnergyIntensity;
+  uniform float uQuantumBlend;
   varying vec3 vNormal;
   varying vec3 vViewPos;
   varying vec2 vUv;
@@ -414,6 +511,15 @@ export const coreLensFragmentShader = /* glsl */ `
 
     float pulse = 0.5 + 0.5 * sin(uTime * 3.0);
     col += vec3(0.18, 0.76, 1.0) * fresnel * (0.06 + uCoreHover * 0.22 + uCoreActive * (0.42 + 0.15 * pulse)) * uEnergyIntensity;
+
+    // Subtle Cherenkov violet-cyan quantum horizon interference shimmer when superposition is engaged
+    if (uQuantumBlend > 0.002) {
+      float az = atan(N.y, N.x);
+      float qWave = 0.5 + 0.5 * sin(az * 6.0 - uTime * 2.8);
+      float qRing = exp(-pow(ndotv - 0.38, 2.0) * 58.0);
+      vec3 qHorizonCol = mix(vec3(0.18, 0.94, 1.0), vec3(0.68, 0.34, 1.0), qWave);
+      col += qHorizonCol * (fresnel * 0.82 + qRing * 0.34) * uQuantumBlend * uEnergyIntensity;
+    }
 
     gl_FragColor = vec4(col, 1.0);
     #include <colorspace_fragment>

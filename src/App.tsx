@@ -145,6 +145,13 @@ export default function App() {
           waterfallScanlineWake: settingsRef.current.waterfallScanlineWake,
           waterfallBurnInEnabled: settingsRef.current.waterfallBurnInEnabled,
           waterfallBurnInDecay: settingsRef.current.waterfallBurnInDecay,
+          waterfallCustomScanlineRgb: settingsRef.current.waterfallScanlineRgbEnabled
+            ? {
+                r: settingsRef.current.waterfallScanlineR,
+                g: settingsRef.current.waterfallScanlineG,
+                b: settingsRef.current.waterfallScanlineB,
+              }
+            : null,
           waterfallBloomTintPreset: settingsRef.current.waterfallBloomTintPreset,
           waterfallBloomTintMix: settingsRef.current.waterfallBloomTintMix,
           waterfallWaveformProfile: settingsRef.current.waterfallWaveformProfile,
@@ -689,6 +696,7 @@ export default function App() {
       data-testid="optical-hud-root"
       data-paused={String(paused)}
       data-core-active={String(coreActive)}
+      data-quantum-state={settings.quantumSuperposition ? 'superposition' : 'classical'}
       data-controls-open={String(controlsOpen)}
       data-muted={String(settings.muted)}
       data-zoom={zoomIndicator.toFixed(2)}
@@ -756,6 +764,15 @@ export default function App() {
         waterfallScanlineWake={settings.waterfallScanlineWake}
         waterfallBurnInEnabled={settings.waterfallBurnInEnabled}
         waterfallBurnInDecay={settings.waterfallBurnInDecay}
+        waterfallCustomScanlineRgb={
+          settings.waterfallScanlineRgbEnabled
+            ? {
+                r: settings.waterfallScanlineR,
+                g: settings.waterfallScanlineG,
+                b: settings.waterfallScanlineB,
+              }
+            : null
+        }
         waterfallBloomTintPreset={settings.waterfallBloomTintPreset}
         waterfallBloomTintMix={settings.waterfallBloomTintMix}
         waterfallWaveformProfile={settings.waterfallWaveformProfile}

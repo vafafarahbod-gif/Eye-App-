@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyBloomTintToPixelBuffer,
+  computeAnalogCrtArtifacts,
   computeBloomThresholdRGBA,
   computeBurnInRGBA,
   computeCrtTelemetry,
   computeMultiPassEmissionAlphas,
+  computePerScanlineJitterPx,
   computePersistenceTrailRGBA,
   computeScanlineWakeIntensity,
   computeSpectralRow,
@@ -13,6 +15,7 @@ import {
   resolveBurnInDecayParams,
   resolvePhosphorDecayParams,
   resolveRealtimeBloomTint,
+  resolveScanlineEmissionTint,
   spectralColorRGBA,
   stepBurnInField,
   stepPersistenceField,
@@ -322,4 +325,61 @@ test('computeBurnInRGBA keeps unetched pixels transparent and renders warm oxidi
   }
   assert.ok(heavy[3] > faint[3] && heavy[3] > 160, 'stronger burn-in should have higher visibility');
   assert.ok(heavy[0] > heavy[2], 'oxidized phosphor scar under warm tint should stay amber-dominant');
+});
+
+test('computeAnalogCrtArtifacts alternates 2:1 interlace field parity and keeps jitter/flicker subtle and bounded', () => {
+  // Successive 1/30s field steps must alternate parity cleanly between 0 and 1
+  const fieldA = computeAnalogCrtArtifacts(1.0, 246, 2.2, 0.42, 0, 0, 0.72);
+  const fieldB = computeAnalogCrtArtifacts(1.0 + 1 / 29.97, 246, 2.2, 0.44, 0, 0, 0.72);
+
+  assert.notEqual(fieldA.interlaceField, fieldB.interlaceField, 'interlace field parity should alternate across frames');
+  assert.ok(
+    fieldA.verticalInterlaceShiftPx * fieldB.verticalInterlaceShiftPx < 0,
+    'vertical interlace micro-shift should flip sign with field parity',
+  );
+
+  // Subtle bounds for both compact bottom bay (70px) and magnified inspector (246px)
+  const smallBay = computeAnalogCrtArtifacts(2.35, 70, 1.75, 0.65, 0.2, 40, 0.72);
+  const stressedBay = computeAnalogCrtArtifacts(2.35, 246, 2.2, 0.65, 1.0, 210, 1.0);
+
+  assert.ok(smallBay.interlaceDimAlpha > 0.04 && smallBay.interlaceDimAlpha <= 0.145);
+  assert.ok(smallBay.interlaceBoostAlpha > 0.02 && smallBay.interlaceBoostAlpha <= 0.088);
+  assert.ok(smallBay.humBarPosNorm >= 0 && smallBay.humBarPosNorm < 1);
+  assert.ok(Math.abs(smallBay.hSyncGlobalOffsetPx) < 0.8);
+  assert.ok(
+    Math.abs(stressedBay.jitterBandOffsetPx) > Math.abs(smallBay.jitterBandOffsetPx),
+    'larger display under core/ring stress should scale H-sync jitter proportionally',
+  );
+  assert.ok(
+    stressedBay.humBarAlpha > smallBay.humBarAlpha,
+    'rolling mains-hum bar should intensify subtly under electromagnetic load',
+  );
+});
+
+test('computePerScanlineJitterPx varies across rows and interlace fields while staying tightly bounded', () => {
+  const row0Field0 = computePerScanlineJitterPx(0, 1.4, 246, 0, 0.5);
+  const row1Field0 = computePerScanlineJitterPx(1, 1.4, 246, 0, 0.5);
+  const row0Field1 = computePerScanlineJitterPx(0, 1.4, 246, 1, 0.5);
+
+  assert.notEqual(row0Field0, row1Field0, 'adjacent scanlines should exhibit distinct micro-jitter');
+  assert.notEqual(row0Field0, row0Field1, 'interlace field parity switch should modulate scanline jitter');
+
+  for (let row = 0; row < 40; row++) {
+    const j = computePerScanlineJitterPx(row, 3.17, 246, (row & 1) as 0 | 1, 1.0);
+    assert.ok(Number.isFinite(j) && Math.abs(j) <= 1.35, `scanline jitter ${j} must remain subtle`);
+  }
+});
+
+test('resolveScanlineEmissionTint falls back to bloom preset and applies clamped custom RGB scanline tint', () => {
+  const opticalPalette = resolveRealtimeBloomTint('optical', 0, 0, 0);
+  const presetTint = resolveScanlineEmissionTint(opticalPalette, 0.55, null);
+  assert.ok(presetTint.wake.b > presetTint.wake.r, 'default optical scanline wake should remain cyan-dominant');
+
+  const customMagenta = resolveScanlineEmissionTint(opticalPalette, 0.55, { r: 280, g: -12, b: 148 });
+  assert.deepEqual(customMagenta.wake, { r: 255, g: 0, b: 148 }, 'custom RGB should clamp strictly to [0..255]');
+  assert.ok(
+    customMagenta.lead.r === 255 && customMagenta.lead.g > customMagenta.wake.g && customMagenta.lead.b > customMagenta.wake.b,
+    'incandescent beam lead should brighten custom RGB toward white',
+  );
+  assert.ok(customMagenta.rim.r > 200, 'aperture rim reflection should adopt custom RGB hue');
 });

@@ -48,6 +48,7 @@ export interface EngineFrameSnapshot {
   parallaxY: number;
   coreActiveBlend: number;
   coreHoverBlend: number;
+  quantumBlend: number;
   pulseRadius: number;
   pulseStrength: number;
   ringAngles: Record<RingSpec['id'], number>;
@@ -130,6 +131,7 @@ export class OpticalCoreEngine {
   private coreActiveBlend = 0;
   private coreHovered = false;
   private coreHoverBlend = 0;
+  private quantumBlend = 0;
   private pulseRadius = 0.04;
   private pulseStrength = 0;
 
@@ -232,6 +234,7 @@ export class OpticalCoreEngine {
         uCoreActive: { value: 0 },
         uPulseRadius: { value: 0.04 },
         uPulseStrength: { value: 0 },
+        uQuantumBlend: { value: this.settings.quantumSuperposition ? 1 : 0 },
       },
       vertexShader: radialPulseVertexShader,
       fragmentShader: radialPulseFragmentShader,
@@ -285,6 +288,7 @@ export class OpticalCoreEngine {
       parallaxY: 0,
       coreActiveBlend: 0,
       coreHoverBlend: 0,
+      quantumBlend: this.settings.quantumSuperposition ? 1 : 0,
       pulseRadius: 0.04,
       pulseStrength: 0,
       ringAngles: { aperture: 0, circuit: 0, bezel: 0 },
@@ -454,6 +458,7 @@ export class OpticalCoreEngine {
     const phaseSpeed = new Float32Array(MAX_PARTICLES * 2);
     const kinds = new Float32Array(MAX_PARTICLES);
     const sizes = new Float32Array(MAX_PARTICLES);
+    const entangle = new Float32Array(MAX_PARTICLES * 2);
 
     // Deterministic LCG PRNG so first-frame visual composition is balanced and repeatable
     let seed = 133742;
@@ -462,7 +467,13 @@ export class OpticalCoreEngine {
       return seed / 4294967296;
     };
 
+    const totalPairs = Math.max(1, Math.floor(MAX_PARTICLES / 2));
     for (let i = 0; i < MAX_PARTICLES; i++) {
+      // Adjacent particles (2k, 2k+1) form true opposite-spin Bell pairs with shared pairId
+      const pairIdx = Math.floor(i / 2);
+      entangle[i * 2] = ((pairIdx * 0.61803398875) % 1 + 1) % 1;
+      entangle[i * 2 + 1] = i % 2 === 0 ? 1.0 : -1.0;
+
       const p = rand();
       let kind = 0;
       if (p < 0.48) kind = 0; // Outward cyan / ice-blue radial stream
@@ -517,6 +528,10 @@ export class OpticalCoreEngine {
         sizes[i] = 1.4 + rand() * 2.2;
         positions[i * 3 + 2] = 0.036;
       }
+      // Keep pair partner base angle aligned for synchronized antipodal mirror in quantum mode
+      if (i % 2 === 1 && kinds[i] < 2.5 && kinds[i - 1] < 2.5 && pairIdx < totalPairs) {
+        angles[i] = angles[i - 1];
+      }
     }
 
     const geometry = new THREE.BufferGeometry();
@@ -526,6 +541,7 @@ export class OpticalCoreEngine {
     geometry.setAttribute('aPhaseSpeed', new THREE.BufferAttribute(phaseSpeed, 2));
     geometry.setAttribute('aKind', new THREE.BufferAttribute(kinds, 1));
     geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geometry.setAttribute('aEntangle', new THREE.BufferAttribute(entangle, 2));
 
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -537,6 +553,7 @@ export class OpticalCoreEngine {
         uPulseRadius: { value: 0.04 },
         uPulseStrength: { value: 0 },
         uRingAngleCircuit: { value: 0 },
+        uQuantumBlend: { value: this.settings.quantumSuperposition ? 1 : 0 },
       },
       vertexShader: particleVertexShader,
       fragmentShader: particleFragmentShader,
@@ -564,6 +581,7 @@ export class OpticalCoreEngine {
         uCoreActive: { value: 0 },
         uCoreHover: { value: 0 },
         uEnergyIntensity: { value: this.settings.energyIntensity },
+        uQuantumBlend: { value: this.settings.quantumSuperposition ? 1 : 0 },
       },
       vertexShader: coreLensVertexShader,
       fragmentShader: coreLensFragmentShader,
@@ -640,7 +658,14 @@ export class OpticalCoreEngine {
   public updateSettings(next: HudSettings): void {
     const prevQuality = this.settings.quality;
     const prevDensity = this.settings.particleDensity;
+    const prevQuantum = this.settings.quantumSuperposition;
     this.settings = { ...next };
+
+    if (prevQuantum !== next.quantumSuperposition) {
+      // Emit a subtle wavefunction phase-transition ripple from the core
+      this.pulseRadius = 0.042;
+      this.pulseStrength = 0.85;
+    }
 
     if (this.bloomPass) {
       this.bloomPass.strength = next.bloomIntensity;
@@ -842,9 +867,15 @@ export class OpticalCoreEngine {
         wallDt,
       );
 
-      // Core hover & activation blends
+      // Core hover, activation & quantum superposition blends
       this.coreActiveBlend = expDamp(this.coreActiveBlend, this.coreActive ? 1 : 0, 5.5, wallDt);
       this.coreHoverBlend = expDamp(this.coreHoverBlend, this.coreHovered ? 1 : 0, 8.0, wallDt);
+      this.quantumBlend = expDamp(
+        this.quantumBlend,
+        this.settings.quantumSuperposition ? 1 : 0,
+        4.6,
+        wallDt,
+      );
 
       // Interactive shockwave expansion
       if (this.pulseStrength > 0.002) {
@@ -945,6 +976,7 @@ export class OpticalCoreEngine {
       this.radialPulseMaterial.uniforms.uCoreActive.value = this.coreActiveBlend;
       this.radialPulseMaterial.uniforms.uPulseRadius.value = this.pulseRadius;
       this.radialPulseMaterial.uniforms.uPulseStrength.value = this.pulseStrength;
+      this.radialPulseMaterial.uniforms.uQuantumBlend.value = this.quantumBlend;
 
       this.particleMaterial.uniforms.uTime.value = this.simTime;
       this.particleMaterial.uniforms.uEnergyIntensity.value = this.settings.energyIntensity;
@@ -952,11 +984,13 @@ export class OpticalCoreEngine {
       this.particleMaterial.uniforms.uPulseRadius.value = this.pulseRadius;
       this.particleMaterial.uniforms.uPulseStrength.value = this.pulseStrength;
       this.particleMaterial.uniforms.uRingAngleCircuit.value = this.rings.circuit.angle;
+      this.particleMaterial.uniforms.uQuantumBlend.value = this.quantumBlend;
 
       this.coreLensMaterial.uniforms.uTime.value = this.simTime;
       this.coreLensMaterial.uniforms.uCoreActive.value = this.coreActiveBlend;
       this.coreLensMaterial.uniforms.uCoreHover.value = this.coreHoverBlend;
       this.coreLensMaterial.uniforms.uEnergyIntensity.value = this.settings.energyIntensity;
+      this.coreLensMaterial.uniforms.uQuantumBlend.value = this.quantumBlend;
 
       // Render WebGL scene
       if (this.composer && !this.isSoftwareGl && this.settings.bloomIntensity > 0.01) {
@@ -974,6 +1008,7 @@ export class OpticalCoreEngine {
       this.snapshot.parallaxY = this.currentParallax.y;
       this.snapshot.coreActiveBlend = this.coreActiveBlend;
       this.snapshot.coreHoverBlend = this.coreHoverBlend;
+      this.snapshot.quantumBlend = this.quantumBlend;
       this.snapshot.pulseRadius = this.pulseRadius;
       this.snapshot.pulseStrength = this.pulseStrength;
       this.snapshot.ringAngles.aperture = this.rings.aperture.angle;

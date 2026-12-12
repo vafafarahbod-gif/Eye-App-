@@ -98,6 +98,17 @@ export interface BloomTintPalette {
   wake: RgbColor;
 }
 
+export interface ScanlineEmissionTint {
+  /** Primary CRT phosphor scanline & electron-beam wake emission color */
+  wake: RgbColor;
+  /** Incandescent hot leading edge color of the scanning electron beam */
+  lead: RgbColor;
+  /** Subtle vertical aperture grille phosphor triad tint */
+  grille: RgbColor;
+  /** Recessed CRT glass aperture rim reflection tint */
+  rim: RgbColor;
+}
+
 export interface SpectralRowInput {
   cols: number;
   simTime: number;
@@ -146,6 +157,29 @@ export interface CrtTelemetryState {
   chromaticOffsetPx: number;
 }
 
+export interface AnalogCrtJitterState {
+  /** Active 2:1 interlace field parity (0 = even scanlines, 1 = odd scanlines). */
+  interlaceField: 0 | 1;
+  /** Subtle dark attenuation alpha applied to inactive half-field scanlines. */
+  interlaceDimAlpha: number;
+  /** Subtle phosphor refresh shimmer alpha applied to active half-field scanlines. */
+  interlaceBoostAlpha: number;
+  /** Microscopic half-scanline vertical interlace offset in canvas px. */
+  verticalInterlaceShiftPx: number;
+  /** Subtle full-frame analog horizontal sync drift in canvas px. */
+  hSyncGlobalOffsetPx: number;
+  /** Normalized vertical position [0..1) of the slow analog mains-hum beat bar. */
+  humBarPosNorm: number;
+  /** Subtle rolling mains-hum luminance bar alpha. */
+  humBarAlpha: number;
+  /** Vertical center [0..1) of the localized horizontal-sync scanline jitter slice. */
+  jitterBandCenterNorm: number;
+  /** Normalized vertical thickness of the localized H-sync jitter slice. */
+  jitterBandHeightNorm: number;
+  /** Horizontal displacement in canvas px for the localized H-sync jitter slice. */
+  jitterBandOffsetPx: number;
+}
+
 export interface MultiPassEmissionAlphas {
   persistenceTrailAlpha: number;
   tightCoreAlpha: number;
@@ -180,6 +214,8 @@ export interface WaterfallCrtRenderOptions {
   bloomTintPreset?: WaterfallBloomTintPreset;
   /** Real-time bloom color tint strength [0..1], default 0.55. */
   bloomTintMix?: number;
+  /** Optional custom RGB color override for CRT phosphor scanline emission. */
+  customScanlineRgb?: RgbColor | null;
   /** Spacing in px between horizontal CRT scanlines. */
   scanlinePitchPx: number;
   /** Overall opacity of the bay (1.0 for inspector, ~0.94 for primary bay, ~0.52 for companion strip). */
@@ -287,6 +323,39 @@ export function resolveRealtimeBloomTint(
     corona: mixRgb(base.corona, dopplerTarget, dopplerStrength),
     halation: mixRgb(base.halation, dopplerTarget, dopplerStrength * 0.85),
     wake: mixRgb(base.wake, dopplerTarget, dopplerStrength * 0.65),
+  };
+}
+
+/**
+ * Resolves CRT phosphor scanline emission colors (wake scanlines, incandescent beam lead,
+ * aperture grille triads, and aperture bezel rim). When `customRgb` is provided, steers
+ * scanline phosphor emission cleanly to the user's custom RGB channel values.
+ */
+export function resolveScanlineEmissionTint(
+  palette: BloomTintPalette,
+  bloomTintMix = 0.55,
+  customRgb?: RgbColor | null,
+): ScanlineEmissionTint {
+  if (customRgb) {
+    const clamped: RgbColor = {
+      r: Math.max(0, Math.min(255, Math.round(customRgb.r))),
+      g: Math.max(0, Math.min(255, Math.round(customRgb.g))),
+      b: Math.max(0, Math.min(255, Math.round(customRgb.b))),
+    };
+    return {
+      wake: clamped,
+      lead: mixRgb(clamped, { r: 255, g: 255, b: 255 }, 0.42),
+      grille: mixRgb(clamped, { r: 255, g: 255, b: 255 }, 0.14),
+      rim: mixRgb(clamped, palette.corona, 0.18),
+    };
+  }
+
+  const wake = mixRgb({ r: 102, g: 228, b: 255 }, palette.wake, bloomTintMix);
+  return {
+    wake,
+    lead: mixRgb({ r: 232, g: 250, b: 255 }, palette.core, bloomTintMix * 0.65),
+    grille: wake,
+    rim: mixRgb({ r: 140, g: 232, b: 255 }, palette.corona, bloomTintMix * 0.75),
   };
 }
 
@@ -815,6 +884,95 @@ export function computeCrtTelemetry(
   };
 }
 
+/**
+ * Pure deterministic analog CRT horizontal-sync scanline jitter & 2:1 interlace flicker model.
+ * Scales displacements proportionally to canvas width so both the compact bottom HUD bay and
+ * the magnified inspector CRT exhibit authentic, subtle retro-futuristic analog shimmer.
+ */
+export function computeAnalogCrtArtifacts(
+  simTime: number,
+  width: number,
+  scanlinePitchPx: number,
+  retracePosNorm: number,
+  coreActiveBlend = 0,
+  outerRingVelocityDeg = 0,
+  scanlineWakeNorm = 0.72,
+): AnalogCrtJitterState {
+  const safeT = Number.isFinite(simTime) ? simTime : 0;
+  const widthScale = Math.max(0.32, Math.min(1.35, Math.max(16, width) / 180));
+  const pitch = Math.max(1.2, scanlinePitchPx);
+  const ringStress = Math.min(1, Math.abs(outerRingVelocityDeg) / 220);
+  const coreStress = Math.max(0, Math.min(1, coreActiveBlend));
+  const wakeWeight = 0.55 + Math.max(0, Math.min(1, scanlineWakeNorm)) * 0.45;
+  const stress = Math.min(1.4, (0.28 + coreStress * 0.48 + ringStress * 0.42) * wakeWeight);
+
+  // 2:1 Interlace field parity alternates at ~29.97 Hz (authentic NTSC/scientific CRT field cadence)
+  const fieldTick = Math.floor(Math.abs(safeT) * 29.97);
+  const interlaceField: 0 | 1 = (fieldTick & 1) === 0 ? 0 : 1;
+  const fieldSign = interlaceField === 0 ? -1 : 1;
+
+  // Gentle micro-flicker depth (keeps typography & spectral ridges crystal clear)
+  const flickerWave = 0.5 + 0.5 * Math.sin(safeT * 52.3 + fieldSign * 1.15);
+  const interlaceDimAlpha = Math.min(0.145, 0.068 + flickerWave * 0.036 + stress * 0.022);
+  const interlaceBoostAlpha = Math.min(0.088, 0.032 + flickerWave * 0.022 + stress * 0.018);
+
+  // Half-pitch microscopic vertical field offset
+  const verticalInterlaceShiftPx = fieldSign * Math.min(0.36, pitch * 0.145);
+
+  // Subtle full-frame analog horizontal sync drift (mains hum + oscillator micro-jitter)
+  const hSyncOsc =
+    Math.sin(safeT * 43.7) * 0.48 +
+    Math.cos(safeT * 97.3 + 0.6) * 0.34 +
+    Math.sin(safeT * 173.1 + fieldSign * 0.9) * 0.18;
+  const hSyncGlobalOffsetPx = hSyncOsc * (0.34 + stress * 0.28) * widthScale;
+
+  // Slow rolling analog 60Hz-beat hum bar drifting smoothly down the tube
+  const humPhase = (safeT * 0.19) % 1;
+  const humBarPosNorm = humPhase < 0 ? humPhase + 1 : humPhase;
+  const humBarAlpha = Math.min(0.072, 0.032 + stress * 0.024);
+
+  // Localized horizontal-sync micro-jitter band tracking near the retrace head with periodic bursts
+  const jitterCenterRaw = (retracePosNorm + 0.045 * Math.sin(safeT * 3.7)) % 1;
+  const jitterBandCenterNorm = jitterCenterRaw < 0 ? jitterCenterRaw + 1 : jitterCenterRaw;
+  const jitterBandHeightNorm = 0.055 + 0.03 * (0.5 + 0.5 * Math.sin(safeT * 6.4));
+  const burstGate = Math.pow(0.5 + 0.5 * Math.sin(safeT * 11.3 + Math.cos(safeT * 4.1)), 2.2);
+  const jitterDir = Math.sin(safeT * 83.0 + fieldSign * 1.4);
+  const jitterBandOffsetPx =
+    jitterDir * (0.42 + burstGate * 0.92 + stress * 0.55) * widthScale;
+
+  return {
+    interlaceField,
+    interlaceDimAlpha,
+    interlaceBoostAlpha,
+    verticalInterlaceShiftPx,
+    hSyncGlobalOffsetPx,
+    humBarPosNorm,
+    humBarAlpha,
+    jitterBandCenterNorm,
+    jitterBandHeightNorm,
+    jitterBandOffsetPx,
+  };
+}
+
+/**
+ * Deterministic per-scanline horizontal micro-jitter in canvas px for individual CRT phosphor lines.
+ */
+export function computePerScanlineJitterPx(
+  rowIndex: number,
+  simTime: number,
+  width: number,
+  interlaceField: 0 | 1,
+  stress = 0,
+): number {
+  const widthScale = Math.max(0.3, Math.min(1.25, Math.max(16, width) / 180));
+  const fieldBias = (rowIndex & 1) === interlaceField ? 1 : -0.65;
+  const hash =
+    Math.sin(rowIndex * 12.9898 + simTime * 47.3) * 0.6 +
+    Math.cos(rowIndex * 7.131 + simTime * 89.1 + interlaceField * 2.1) * 0.4;
+  const amp = (0.34 + Math.max(0, Math.min(1.2, stress)) * 0.42) * widthScale;
+  return Math.max(-1.35, Math.min(1.35, hash * fieldBias * amp));
+}
+
 export function computeMultiPassEmissionAlphas(
   crt: CrtTelemetryState,
   opacity: number,
@@ -1172,6 +1330,7 @@ export function renderWaterfallWithCrtPostFx(
     waterfallBurnInDecay = 0.72,
     bloomTintPreset = 'optical',
     bloomTintMix = 0.55,
+    customScanlineRgb = null,
     scanlinePitchPx,
     opacity = 0.94,
     showGraticule = true,
@@ -1193,6 +1352,21 @@ export function renderWaterfallWithCrtPostFx(
     simTime,
     outerRingVelocityDeg,
     coreActiveBlend,
+  );
+  const scanTint = resolveScanlineEmissionTint(palette, bloomTintMix, customScanlineRgb);
+  const hasCustomScanlineRgb = Boolean(customScanlineRgb);
+  const analog = computeAnalogCrtArtifacts(
+    simTime,
+    width,
+    scanlinePitchPx,
+    crt.retracePosNorm,
+    coreActiveBlend,
+    outerRingVelocityDeg,
+    waterfallScanlineWake,
+  );
+  const analogStress = Math.min(
+    1.2,
+    coreActiveBlend * 0.65 + Math.min(1, Math.abs(outerRingVelocityDeg) / 220) * 0.55,
   );
 
   // Execute real-time chromatic tinting shader & screen-fixed CRT burn-in overlay refresh
@@ -1250,25 +1424,85 @@ export function renderWaterfallWithCrtPostFx(
     ctx.restore();
   }
 
-  // Pass 2: Temporal Scanline Persistence Trail Layer
+  // Pass 2: Temporal Scanline Persistence Trail Layer (with subtle analog H-sync micro-drift)
   if (alphas.persistenceTrailAlpha > 0.02) {
     ctx.save();
     ctx.globalAlpha = alphas.persistenceTrailAlpha;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(pipeline.trailCanvas, x, y, width, height);
+    ctx.drawImage(
+      pipeline.trailCanvas,
+      x + analog.hSyncGlobalOffsetPx * 0.55,
+      y + analog.verticalInterlaceShiftPx * 0.5,
+      width,
+      height,
+    );
     if (waterfallPersistence > 0.35) {
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = alphas.persistenceTrailAlpha * 0.42 * waterfallPersistence;
-      ctx.drawImage(pipeline.trailCanvas, x, y, width, height);
+      ctx.drawImage(
+        pipeline.trailCanvas,
+        x + analog.hSyncGlobalOffsetPx * 0.55,
+        y + analog.verticalInterlaceShiftPx * 0.5,
+        width,
+        height,
+      );
     }
     ctx.restore();
   }
 
-  // Pass 3: Sharp Instantaneous Base Spectrogram
+  // Pass 3: Sharp Instantaneous Base Spectrogram + Localized Analog H-Sync Scanline Jitter Slices
   ctx.save();
   ctx.globalAlpha = opacity * 0.96;
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(pipeline.baseCanvas, x, y, width, height);
+  ctx.drawImage(
+    pipeline.baseCanvas,
+    x + analog.hSyncGlobalOffsetPx,
+    y + analog.verticalInterlaceShiftPx,
+    width,
+    height,
+  );
+
+  // Subtle horizontal-sync deflection micro-jitter slice riding near the electron-beam retrace head
+  if (Math.abs(analog.jitterBandOffsetPx) > 0.14 && height >= 14) {
+    const srcW = pipeline.baseCanvas.width;
+    const srcH = pipeline.baseCanvas.height;
+    const bandTopNorm = Math.max(0, analog.jitterBandCenterNorm - analog.jitterBandHeightNorm * 0.5);
+    const bandHNorm = Math.min(1 - bandTopNorm, analog.jitterBandHeightNorm);
+    if (bandHNorm > 0.01) {
+      const sySrc = bandTopNorm * srcH;
+      const shSrc = Math.max(1, bandHNorm * srcH);
+      const dy = y + bandTopNorm * height;
+      const dh = Math.max(1, bandHNorm * height);
+      ctx.globalAlpha = opacity * 0.88;
+      ctx.drawImage(
+        pipeline.baseCanvas,
+        0,
+        sySrc,
+        srcW,
+        shSrc,
+        x + analog.hSyncGlobalOffsetPx + analog.jitterBandOffsetPx,
+        dy,
+        width,
+        dh,
+      );
+
+      // Secondary hair-thin counter-phase H-sync micro-ripple near the rolling mains-hum bar
+      const humTopNorm = Math.max(0, Math.min(0.95, analog.humBarPosNorm));
+      const humSliceHNorm = 0.032;
+      ctx.globalAlpha = opacity * 0.62;
+      ctx.drawImage(
+        pipeline.baseCanvas,
+        0,
+        humTopNorm * srcH,
+        srcW,
+        Math.max(1, humSliceHNorm * srcH),
+        x - analog.jitterBandOffsetPx * 0.55,
+        y + humTopNorm * height,
+        width,
+        Math.max(1, humSliceHNorm * height),
+      );
+    }
+  }
   ctx.restore();
 
   // Pass 3.5: Subtle Phosphor Coating Burn-In Afterglow Shimmer (keeps etched ghosts readable over live sweep)
@@ -1287,9 +1521,21 @@ export function renderWaterfallWithCrtPostFx(
     ctx.globalCompositeOperation = 'lighter';
     ctx.imageSmoothingEnabled = true;
     ctx.globalAlpha = Math.min(0.28, alphas.tightCoreAlpha * 0.38);
-    ctx.drawImage(pipeline.tightCanvas, x - crt.chromaticOffsetPx, y, width, height);
+    ctx.drawImage(
+      pipeline.tightCanvas,
+      x - crt.chromaticOffsetPx + analog.hSyncGlobalOffsetPx * 0.6,
+      y + analog.verticalInterlaceShiftPx,
+      width,
+      height,
+    );
     ctx.globalAlpha = Math.min(0.22, alphas.tightCoreAlpha * 0.28);
-    ctx.drawImage(pipeline.tightCanvas, x + crt.chromaticOffsetPx, y, width, height);
+    ctx.drawImage(
+      pipeline.tightCanvas,
+      x + crt.chromaticOffsetPx + analog.hSyncGlobalOffsetPx * 0.6,
+      y - analog.verticalInterlaceShiftPx,
+      width,
+      height,
+    );
     ctx.restore();
   }
 
@@ -1335,40 +1581,107 @@ export function renderWaterfallWithCrtPostFx(
     ctx.restore();
   }
 
-  // Pass 6: Per-Scanline Electron-Beam Persistence Wake (real-time tinted) & Horizontal Scanlines
+  // Pass 6: Per-Scanline Electron-Beam Persistence Wake, Analog Scanline Jitter & 2:1 Interlace Flicker
   const pitch = Math.max(1.4, scanlinePitchPx);
   const darkBandH = Math.max(0.55, pitch * 0.42);
   const brightBandH = Math.max(0.55, pitch - darkBandH);
-  const wakeTint = mixRgb({ r: 102, g: 228, b: 255 }, palette.wake, bloomTintMix);
-  const leadTint = mixRgb({ r: 232, g: 250, b: 255 }, palette.core, bloomTintMix * 0.65);
+  const wakeTint = scanTint.wake;
+  const leadTint = scanTint.lead;
+  const grilleTint = scanTint.grille;
 
   if (waterfallScanlineWake > 0.01) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    for (let sy = y; sy < y + height; sy += pitch) {
+    let rowIdx = 0;
+    for (let sy = y + analog.verticalInterlaceShiftPx; sy < y + height; sy += pitch) {
       const normY = (sy - y) / Math.max(1, height);
       const wake = computeScanlineWakeIntensity(normY, crt.retracePosNorm, decay.wakeSpanNorm);
       if (wake > 0.025) {
+        const isActiveField = (rowIdx & 1) === analog.interlaceField;
+        const fieldGain = isActiveField ? 1.08 : 0.82;
+        const rowJitterX = computePerScanlineJitterPx(
+          rowIdx,
+          simTime,
+          width,
+          analog.interlaceField,
+          analogStress,
+        );
         const wakeAlpha =
           wake *
-          (0.22 + coreActiveBlend * 0.08) *
+          (0.22 + coreActiveBlend * 0.08 + (hasCustomScanlineRgb ? 0.08 : 0)) *
           decay.wakeIntensityScale *
           opacity *
-          crt.phosphorFlicker;
+          crt.phosphorFlicker *
+          fieldGain;
         ctx.fillStyle =
           wake > 0.7
-            ? `rgba(${leadTint.r}, ${leadTint.g}, ${leadTint.b}, ${Math.min(0.42, wakeAlpha * 1.18).toFixed(3)})`
-            : `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${Math.min(0.32, wakeAlpha).toFixed(3)})`;
-        ctx.fillRect(x, sy, width, brightBandH);
+            ? `rgba(${leadTint.r}, ${leadTint.g}, ${leadTint.b}, ${Math.min(0.48, wakeAlpha * 1.18).toFixed(3)})`
+            : `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${Math.min(0.38, wakeAlpha).toFixed(3)})`;
+        ctx.fillRect(x + rowJitterX, sy, width, brightBandH);
       }
+      rowIdx++;
     }
     ctx.restore();
   }
 
-  // Crisp dark horizontal inter-scanline gaps
+  // 2:1 Interlace Field Parity Flicker & Custom RGB Phosphor Scanline Emission Tint
+  ctx.save();
+  let fieldRow = 0;
+  for (let sy = y + analog.verticalInterlaceShiftPx; sy < y + height; sy += pitch) {
+    const isActiveField = (fieldRow & 1) === analog.interlaceField;
+    if (!isActiveField) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = `rgba(2, 6, 12, ${(analog.interlaceDimAlpha * opacity).toFixed(3)})`;
+      ctx.fillRect(x, sy, width, brightBandH);
+      if (hasCustomScanlineRgb) {
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(0.12 * opacity * crt.phosphorFlicker).toFixed(3)})`;
+        ctx.fillRect(x, sy, width, Math.max(0.55, brightBandH * 0.85));
+      }
+    } else {
+      const jitterX = computePerScanlineJitterPx(
+        fieldRow,
+        simTime,
+        width,
+        analog.interlaceField,
+        analogStress,
+      );
+      if (hasCustomScanlineRgb) {
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(0.22 * opacity * crt.phosphorFlicker).toFixed(3)})`;
+        ctx.fillRect(x + jitterX, sy, width, brightBandH);
+      }
+      ctx.globalCompositeOperation = 'lighter';
+      const boostGain = hasCustomScanlineRgb ? 1.85 : 1.0;
+      ctx.fillStyle = `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(Math.min(0.24, analog.interlaceBoostAlpha * boostGain) * opacity * crt.phosphorFlicker).toFixed(3)})`;
+      ctx.fillRect(x + jitterX, sy, width, Math.max(0.5, brightBandH * 0.78));
+    }
+    fieldRow++;
+  }
+  ctx.restore();
+
+  // Crisp dark horizontal inter-scanline gaps (shifting subtly with 2:1 interlace field parity)
   ctx.fillStyle = `rgba(2, 6, 11, ${(0.38 * opacity).toFixed(3)})`;
-  for (let sy = y + brightBandH; sy < y + height; sy += pitch) {
+  for (let sy = y + brightBandH + analog.verticalInterlaceShiftPx; sy < y + height; sy += pitch) {
     ctx.fillRect(x, sy, width, darkBandH);
+  }
+
+  // Subtle rolling analog 60Hz-beat mains-hum luminance bar
+  if (analog.humBarAlpha > 0.005) {
+    ctx.save();
+    const humY = y + analog.humBarPosNorm * height;
+    const humSpan = Math.max(5, height * 0.18);
+    const humGrad = ctx.createLinearGradient(0, humY - humSpan * 0.5, 0, humY + humSpan * 0.5);
+    humGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    humGrad.addColorStop(0.35, `rgba(2, 6, 12, ${(analog.humBarAlpha * opacity * 0.85).toFixed(3)})`);
+    humGrad.addColorStop(
+      0.55,
+      `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(analog.humBarAlpha * opacity * (hasCustomScanlineRgb ? 1.15 : 0.72)).toFixed(3)})`,
+    );
+    humGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = humGrad;
+    ctx.fillRect(x, humY - humSpan * 0.5, width, humSpan);
+    ctx.restore();
   }
 
   // Luminous tinted top incoming spectral edge phosphor flash hairline
@@ -1378,7 +1691,7 @@ export function renderWaterfallWithCrtPostFx(
   const topFlash = ctx.createLinearGradient(0, y, 0, y + topFlashH);
   topFlash.addColorStop(
     0,
-    `rgba(${leadTint.r}, ${leadTint.g}, ${leadTint.b}, ${(Math.min(0.36, 0.22 * Math.max(0.7, waterfallGlowBoost * 0.78)) * opacity * crt.phosphorFlicker).toFixed(3)})`,
+    `rgba(${leadTint.r}, ${leadTint.g}, ${leadTint.b}, ${(Math.min(0.4, 0.22 * Math.max(0.7, waterfallGlowBoost * 0.78)) * opacity * crt.phosphorFlicker).toFixed(3)})`,
   );
   topFlash.addColorStop(1, `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, 0)`);
   ctx.fillStyle = topFlash;
@@ -1387,7 +1700,7 @@ export function renderWaterfallWithCrtPostFx(
 
   // Ultra-subtle vertical phosphor aperture grille triad micro-lines
   const grilleStep = Math.max(2.4, pitch * 1.6);
-  ctx.fillStyle = `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(0.048 * opacity).toFixed(3)})`;
+  ctx.fillStyle = `rgba(${grilleTint.r}, ${grilleTint.g}, ${grilleTint.b}, ${((hasCustomScanlineRgb ? 0.072 : 0.048) * opacity).toFixed(3)})`;
   for (let gx = x + grilleStep; gx < x + width; gx += grilleStep) {
     ctx.fillRect(gx, y, 0.55, height);
   }
@@ -1429,7 +1742,7 @@ export function renderWaterfallWithCrtPostFx(
   // Subtle upper-left curved glass specular reflection
   const glassSheen = ctx.createLinearGradient(x, y, x + width * 0.65, y + height * 0.72);
   glassSheen.addColorStop(0, `rgba(220, 246, 255, ${(0.12 * opacity).toFixed(3)})`);
-  glassSheen.addColorStop(0.32, `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${(0.035 * opacity).toFixed(3)})`);
+  glassSheen.addColorStop(0.32, `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, ${((hasCustomScanlineRgb ? 0.06 : 0.035) * opacity).toFixed(3)})`);
   glassSheen.addColorStop(0.55, `rgba(${wakeTint.r}, ${wakeTint.g}, ${wakeTint.b}, 0)`);
   ctx.fillStyle = glassSheen;
   ctx.fillRect(x, y, width, height);
@@ -1440,8 +1753,8 @@ export function renderWaterfallWithCrtPostFx(
   if (showGraticule) {
     ctx.save();
     traceRoundedRect(ctx, x - 0.35, y - 0.35, width + 0.7, height + 0.7, cornerRadius + 0.3);
-    const rimTint = mixRgb({ r: 140, g: 232, b: 255 }, palette.corona, bloomTintMix * 0.75);
-    const rimAlpha = Math.min(0.66, (0.34 + crt.bloomGain * 0.14) * opacity);
+    const rimTint = scanTint.rim;
+    const rimAlpha = Math.min(0.72, (0.34 + crt.bloomGain * 0.14 + (hasCustomScanlineRgb ? 0.08 : 0)) * opacity);
     ctx.strokeStyle = `rgba(${rimTint.r}, ${rimTint.g}, ${rimTint.b}, ${rimAlpha.toFixed(3)})`;
     ctx.lineWidth = 0.8;
     ctx.stroke();

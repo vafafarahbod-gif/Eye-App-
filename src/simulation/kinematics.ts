@@ -16,11 +16,16 @@ export interface HudSettings {
   ringRotationSpeed: number; // 0.0 .. 2.5
   quality: RenderQuality;
   parallaxIntensity: number; // 0.0 .. 1.5
+  quantumSuperposition: boolean;
   waterfallGlowBoost: number; // 0.3 .. 2.2
   waterfallPersistence: number; // 0.0 .. 1.0
   waterfallScanlineWake: number; // 0.0 .. 1.0
   waterfallBurnInEnabled: boolean;
   waterfallBurnInDecay: number; // 0.0 .. 1.0
+  waterfallScanlineRgbEnabled: boolean;
+  waterfallScanlineR: number; // 0 .. 255
+  waterfallScanlineG: number; // 0 .. 255
+  waterfallScanlineB: number; // 0 .. 255
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number; // 0.0 .. 1.0
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -55,11 +60,16 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   ringRotationSpeed: 1.0,
   quality: 'auto',
   parallaxIntensity: 0.65,
+  quantumSuperposition: false,
   waterfallGlowBoost: 1.35,
   waterfallPersistence: 0.78,
   waterfallScanlineWake: 0.72,
   waterfallBurnInEnabled: true,
   waterfallBurnInDecay: 0.72,
+  waterfallScanlineRgbEnabled: false,
+  waterfallScanlineR: 102,
+  waterfallScanlineG: 228,
+  waterfallScanlineB: 255,
   waterfallBloomTintPreset: 'optical',
   waterfallBloomTintMix: 0.55,
   waterfallWaveformProfile: 'harmonic-resonance',

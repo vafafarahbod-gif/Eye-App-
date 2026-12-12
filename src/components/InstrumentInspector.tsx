@@ -5,6 +5,7 @@ import { evaluateMetric, InstrumentSpec } from '../simulation/instruments';
 import {
   getWaterfallWaveformProfile,
   renderWaterfallWithCrtPostFx,
+  RgbColor,
   WATERFALL_WAVEFORM_PROFILES,
   WaterfallBloomTintPreset,
   WaterfallBufferPipeline,
@@ -21,6 +22,7 @@ interface InstrumentInspectorProps {
   waterfallScanlineWake: number;
   waterfallBurnInEnabled: boolean;
   waterfallBurnInDecay: number;
+  waterfallCustomScanlineRgb: RgbColor | null;
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number;
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -47,6 +49,7 @@ export function InstrumentInspector({
   waterfallScanlineWake,
   waterfallBurnInEnabled,
   waterfallBurnInDecay,
+  waterfallCustomScanlineRgb,
   waterfallBloomTintPreset,
   waterfallBloomTintMix,
   waterfallWaveformProfile,
@@ -69,6 +72,7 @@ export function InstrumentInspector({
     waterfallScanlineWake,
     waterfallBurnInEnabled,
     waterfallBurnInDecay,
+    waterfallCustomScanlineRgb,
     waterfallBloomTintPreset,
     waterfallBloomTintMix,
     waterfallWaveformProfile,
@@ -82,6 +86,7 @@ export function InstrumentInspector({
     waterfallScanlineWake,
     waterfallBurnInEnabled,
     waterfallBurnInDecay,
+    waterfallCustomScanlineRgb,
     waterfallBloomTintPreset,
     waterfallBloomTintMix,
     waterfallWaveformProfile,
@@ -158,6 +163,7 @@ export function InstrumentInspector({
         waterfallBurnInDecay: fx.waterfallBurnInDecay,
         bloomTintPreset: fx.waterfallBloomTintPreset,
         bloomTintMix: fx.waterfallBloomTintMix,
+        customScanlineRgb: fx.waterfallCustomScanlineRgb,
         scanlinePitchPx: 2.2,
         opacity: 1,
         showGraticule: true,

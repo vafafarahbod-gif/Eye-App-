@@ -613,29 +613,178 @@ export function HiddenControlDock({
                 />
               </div>
             </div>
+
+            {/* Custom RGB Phosphor Scanline Emission Tint Calibration Row */}
+            {(() => {
+              const r = Math.max(0, Math.min(255, Math.round(settings.waterfallScanlineR)));
+              const g = Math.max(0, Math.min(255, Math.round(settings.waterfallScanlineG)));
+              const b = Math.max(0, Math.min(255, Math.round(settings.waterfallScanlineB)));
+              const hex = `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+              return (
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#B5C2C8]/12 bg-[#0A141E]/85 px-3 py-2">
+                  <div className="flex items-center gap-2.5">
+                    <ToggleButton
+                      label="Scanline RGB Tint"
+                      active={settings.waterfallScanlineRgbEnabled}
+                      {...btnBind('toggle-wf-scanline-rgb')}
+                      onClick={() => {
+                        const next = !settings.waterfallScanlineRgbEnabled;
+                        onUiButtonSound('toggle-wf-scanline-rgb', next ? 'activate' : 'deactivate');
+                        onChangeSettings({ waterfallScanlineRgbEnabled: next });
+                      }}
+                    />
+                    <span
+                      className="h-3.5 w-3.5 shrink-0 rounded-sm border border-[#E8F7FF]/30"
+                      style={{
+                        backgroundColor: `rgb(${r}, ${g}, ${b})`,
+                        boxShadow: settings.waterfallScanlineRgbEnabled
+                          ? `0 0 8px rgba(${r}, ${g}, ${b}, 0.75)`
+                          : 'none',
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span
+                      data-testid="scanline-rgb-hex"
+                      className="font-hud-mono text-[11px] text-[#E8F7FF]/90"
+                    >
+                      {hex}
+                    </span>
+                  </div>
+
+                  <div className="grid w-full grid-cols-3 gap-3 sm:w-[390px]">
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between font-hud-mono text-[10px]">
+                        <label htmlFor="ctrl-wf-scan-r" className="text-[#FF7A8A]">
+                          R
+                        </label>
+                        <span className="text-[#E8F7FF]">{r}</span>
+                      </div>
+                      <input
+                        id="ctrl-wf-scan-r"
+                        type="range"
+                        min={0}
+                        max={255}
+                        step={1}
+                        value={r}
+                        onChange={(e) =>
+                          onChangeSettings({
+                            waterfallScanlineRgbEnabled: true,
+                            waterfallScanlineR: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="hud-slider w-full"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between font-hud-mono text-[10px]">
+                        <label htmlFor="ctrl-wf-scan-g" className="text-[#5CF0A5]">
+                          G
+                        </label>
+                        <span className="text-[#E8F7FF]">{g}</span>
+                      </div>
+                      <input
+                        id="ctrl-wf-scan-g"
+                        type="range"
+                        min={0}
+                        max={255}
+                        step={1}
+                        value={g}
+                        onChange={(e) =>
+                          onChangeSettings({
+                            waterfallScanlineRgbEnabled: true,
+                            waterfallScanlineG: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="hud-slider w-full"
+                      />
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between font-hud-mono text-[10px]">
+                        <label htmlFor="ctrl-wf-scan-b" className="text-[#5CE0FF]">
+                          B
+                        </label>
+                        <span className="text-[#E8F7FF]">{b}</span>
+                      </div>
+                      <input
+                        id="ctrl-wf-scan-b"
+                        type="range"
+                        min={0}
+                        max={255}
+                        step={1}
+                        value={b}
+                        onChange={(e) =>
+                          onChangeSettings({
+                            waterfallScanlineRgbEnabled: true,
+                            waterfallScanlineB: parseInt(e.target.value, 10),
+                          })
+                        }
+                        className="hud-slider w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#B5C2C8]/12 pt-3">
-            <span className="text-xs text-[#B5C2C8]">Rendering Quality</span>
-            <div className="flex items-center gap-1 rounded-md bg-[#0C1722] p-1">
-              {QUALITY_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  {...btnBind(`quality-${opt.value}`)}
-                  onClick={() => {
-                    onUiButtonSound(`quality-${opt.value}`, 'activate');
-                    onChangeSettings({ quality: opt.value });
-                  }}
-                  className={`cursor-pointer rounded px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                    settings.quality === opt.value
-                      ? 'bg-[#20333E] text-[#E8F7FF]'
-                      : 'text-[#B5C2C8] hover:text-[#E8F7FF]'
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-pressed={settings.quantumSuperposition}
+                {...btnBind('toggle-quantum-state')}
+                onClick={() => {
+                  const next = !settings.quantumSuperposition;
+                  onUiButtonSound('toggle-quantum-state', next ? 'activate' : 'deactivate');
+                  onChangeSettings({ quantumSuperposition: next });
+                }}
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  settings.quantumSuperposition
+                    ? 'border-[#9D74FF]/75 bg-[#1B1838] text-[#EDE6FF] shadow-[0_0_12px_rgba(146,112,255,0.28)]'
+                    : 'border-[#B5C2C8]/20 bg-[#0C1722] text-[#B5C2C8] hover:border-[#6FE4FF]/45 hover:text-[#E8F7FF]'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 shrink-0 rounded-full transition-colors ${
+                    settings.quantumSuperposition
+                      ? 'bg-[#B996FF] shadow-[0_0_8px_rgba(168,125,255,0.95)]'
+                      : 'bg-[#6F8796]'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>Quantum Probability State</span>
+                <span
+                  className={`font-hud-mono text-[10px] ${
+                    settings.quantumSuperposition ? 'text-[#7DF4FF]' : 'text-[#8FA5B2]'
                   }`}
                 >
-                  {opt.label}
-                </button>
-              ))}
+                  {settings.quantumSuperposition ? '|Ψ⁺⟩ Entangled' : '|0⟩ Classical'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2.5">
+              <span className="text-xs text-[#B5C2C8]">Rendering Quality</span>
+              <div className="flex items-center gap-1 rounded-md bg-[#0C1722] p-1">
+                {QUALITY_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    {...btnBind(`quality-${opt.value}`)}
+                    onClick={() => {
+                      onUiButtonSound(`quality-${opt.value}`, 'activate');
+                      onChangeSettings({ quality: opt.value });
+                    }}
+                    className={`cursor-pointer rounded px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      settings.quality === opt.value
+                        ? 'bg-[#20333E] text-[#E8F7FF]'
+                        : 'text-[#B5C2C8] hover:text-[#E8F7FF]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         </div>
