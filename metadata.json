@@ -1,0 +1,6 @@
+{
+  "name": "Aethel Optical Core",
+  "description": "Real-time interactive WebGL, GLSL, SVG, and Canvas scientific optical HUD interface with GPU particle pathways, mechanical concentric rings, and live telemetry instruments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

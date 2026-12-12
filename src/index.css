@@ -1,0 +1,78 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --hud-bg: #070D13;
+    --hud-navy: #102430;
+    --hud-steel: #20333E;
+    --hud-cyan: #36D4FF;
+    --hud-ice: #8CE8FF;
+    --hud-gold: #D8BD86;
+    --hud-amber: #FFA43A;
+    --hud-silver: #B5C2C8;
+    --hud-white: #E8F7FF;
+    --hud-core: #010409;
+    --font-display: 'Chakra Petch', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--hud-bg);
+    color: var(--hud-white);
+    font-family: var(--font-display);
+    overflow: hidden;
+    touch-action: none;
+  }
+}
+
+.font-hud-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(181, 194, 200, 0.2);
+  outline: none;
+}
+
+.hud-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #D8BD86;
+  border: 1.5px solid #070D13;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+.hud-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+  background: #36D4FF;
+}
+
+.hud-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #D8BD86;
+  border: 1.5px solid #070D13;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-transition {
+    transition-duration: 0.01ms !important;
+  }
+}
