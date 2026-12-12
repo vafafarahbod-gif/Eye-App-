@@ -11,11 +11,21 @@ import {
 import {
   CameraTargetState,
   expDamp,
+  extractOuterRingConfig,
   HudSettings,
   resolveParticleCount,
   RingKinematicsState,
   stepRingKinematics,
 } from '../simulation/kinematics';
+import {
+  applyOuterRingScroll,
+  createInitialOuterRingState,
+  dragOuterRingByDeg,
+  normalizeAngle360,
+  OuterRingState,
+  stepOuterRingPhysics,
+  TickCrossEvent,
+} from '../simulation/outerRingPhysics';
 import {
   backgroundFragmentShader,
   backgroundVertexShader,
@@ -41,12 +51,17 @@ export interface EngineFrameSnapshot {
   pulseRadius: number;
   pulseStrength: number;
   ringAngles: Record<RingSpec['id'], number>;
+  ringVelocities: Record<RingSpec['id'], number>;
+  outerRingAngleDeg: number;
+  outerRingNormalizedDeg: number;
+  outerRingVelocityDeg: number;
   isSoftwareGl: boolean;
   activeParticleCount: number;
 }
 
 export interface OpticalCoreEngineCallbacks {
   onFrame?: (snapshot: EngineFrameSnapshot) => void;
+  onOuterRingTicks?: (ticks: TickCrossEvent[], settledJustNow: boolean, angleDeg: number) => void;
   onTextureReady?: () => void;
   onTextureError?: () => void;
 }
@@ -84,6 +99,8 @@ export class OpticalCoreEngine {
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
 
   private rootGroup: THREE.Group;
+  private outerScaleMesh: THREE.Mesh | null = null;
+  private outerScaleMaterial: THREE.ShaderMaterial | null = null;
   private ringMeshes: Partial<Record<RingSpec['id'], THREE.Mesh>> = {};
   private ringMaterials: THREE.ShaderMaterial[] = [];
   private ringMaterialById: Partial<Record<RingSpec['id'], THREE.ShaderMaterial>> = {};
@@ -117,6 +134,9 @@ export class OpticalCoreEngine {
   private pulseStrength = 0;
 
   private hoveredRingId: RingSpec['id'] | null = null;
+  private outerRingHovered = false;
+  private outerRingHighlight = 0;
+  private outerRingState: OuterRingState = createInitialOuterRingState(0);
   private ringHighlights: Record<RingSpec['id'], number> = {
     aperture: 0,
     circuit: 0,
@@ -268,6 +288,10 @@ export class OpticalCoreEngine {
       pulseRadius: 0.04,
       pulseStrength: 0,
       ringAngles: { aperture: 0, circuit: 0, bezel: 0 },
+      ringVelocities: { aperture: 0, circuit: 0, bezel: 0 },
+      outerRingAngleDeg: 0,
+      outerRingNormalizedDeg: 0,
+      outerRingVelocityDeg: 0,
       isSoftwareGl: this.isSoftwareGl,
       activeParticleCount: this.activeParticleCount,
     };
@@ -362,12 +386,28 @@ export class OpticalCoreEngine {
   private buildSegmentedReferenceLayers(initialMap: THREE.Texture): void {
     const sharedPlane = new THREE.PlaneGeometry(2.0, 2.0);
 
-    // 1. Outer metallic frame + peripheral instrument bay (clean circular silhouette right outside metallic rim)
-    const outerDeckMat = this.createRingMaterial(initialMap, 0.342, 0.491, 0.0045, 0, 1.0);
-    const outerDeckMesh = new THREE.Mesh(sharedPlane, outerDeckMat);
-    outerDeckMesh.position.z = 0.002;
-    outerDeckMesh.renderOrder = 1;
-    this.rootGroup.add(outerDeckMesh);
+    // 1A. Stationary outermost metallic structural housing rim (r: 0.478 .. 0.492)
+    const outerHousingMat = this.createRingMaterial(initialMap, 0.478, 0.492, 0.003, 0, 1.0);
+    const outerHousingMesh = new THREE.Mesh(sharedPlane, outerHousingMat);
+    outerHousingMesh.position.z = 0.004;
+    outerHousingMesh.renderOrder = 2;
+    this.rootGroup.add(outerHousingMesh);
+
+    // 1B. Independently rotating outermost graduated measurement scale ring (r: 0.449 .. 0.479)
+    const outerScaleMat = this.createRingMaterial(initialMap, 0.449, 0.479, 0.0022, 1, 0.95);
+    const outerScaleMesh = new THREE.Mesh(sharedPlane, outerScaleMat);
+    outerScaleMesh.position.z = 0.011;
+    outerScaleMesh.renderOrder = 3;
+    this.rootGroup.add(outerScaleMesh);
+    this.outerScaleMesh = outerScaleMesh;
+    this.outerScaleMaterial = outerScaleMat;
+
+    // 1C. Stationary peripheral scientific instrument bay (r: 0.342 .. 0.450)
+    const instrumentDeckMat = this.createRingMaterial(initialMap, 0.342, 0.450, 0.0024, 0, 0.8);
+    const instrumentDeckMesh = new THREE.Mesh(sharedPlane, instrumentDeckMat);
+    instrumentDeckMesh.position.z = 0.006;
+    instrumentDeckMesh.renderOrder = 1;
+    this.rootGroup.add(instrumentDeckMesh);
 
     // 2. Interactive Ring 3: Chrono-Telemetry Bezel (r: 0.306 .. 0.344)
     const bezelMat = this.createRingMaterial(initialMap, 0.306, 0.344, 0.0025, 1, 0.85);
@@ -675,11 +715,52 @@ export class OpticalCoreEngine {
     this.rings[id].velocity += impulseRadPerSec;
   }
 
+  public setOuterRingHovered(hovered: boolean): void {
+    this.outerRingHovered = hovered;
+  }
+
+  public scrollOuterRing(normalizedSteps: number): void {
+    const cfg = extractOuterRingConfig(this.settings);
+    this.outerRingState = applyOuterRingScroll(this.outerRingState, normalizedSteps, cfg);
+  }
+
+  public beginOuterRingDrag(): void {
+    this.outerRingState = {
+      ...this.outerRingState,
+      dragging: true,
+      settling: false,
+      velocityDeg: 0,
+      pendingImpulseDeg: 0,
+    };
+  }
+
+  public dragOuterRingBy(deltaDeg: number, dtSec: number): void {
+    const cfg = extractOuterRingConfig(this.settings);
+    const res = dragOuterRingByDeg(this.outerRingState, deltaDeg, dtSec, cfg);
+    this.outerRingState = res.state;
+    if (res.ticks.length > 0) {
+      this.callbacks.onOuterRingTicks?.(res.ticks, false, res.state.angleDeg);
+    }
+  }
+
+  public endOuterRingDrag(): void {
+    this.outerRingState = {
+      ...this.outerRingState,
+      dragging: false,
+      idleTimeSec: 0,
+    };
+  }
+
+  public getOuterRingNormalizedDeg(): number {
+    return normalizeAngle360(this.outerRingState.angleDeg);
+  }
+
   public resetAll(): void {
     this.targetCamera = { zoom: 1, panX: 0, panY: 0 };
     this.coreActive = false;
     this.pulseRadius = 0.04;
     this.pulseStrength = 0;
+    this.outerRingState = createInitialOuterRingState(0);
     for (const ring of INTERACTIVE_RINGS) {
       this.rings[ring.id] = { angle: 0, velocity: 0, dragging: false };
     }
@@ -772,6 +853,33 @@ export class OpticalCoreEngine {
         if (this.pulseRadius > 0.48) {
           this.pulseStrength = 0;
         }
+      }
+
+      // Step mechanical outermost graduated measurement ring physics (active even if ambient animation is paused)
+      const outerCfg = extractOuterRingConfig(this.settings);
+      const outerRes = stepOuterRingPhysics(this.outerRingState, outerCfg, wallDt);
+      this.outerRingState = outerRes.state;
+      if (outerRes.ticks.length > 0 || outerRes.settledJustNow) {
+        this.callbacks.onOuterRingTicks?.(
+          outerRes.ticks,
+          outerRes.settledJustNow,
+          outerRes.state.angleDeg,
+        );
+      }
+
+      if (this.outerScaleMesh) {
+        // Positive angleDeg = clockwise on screen -> negative Z rotation in Three.js
+        this.outerScaleMesh.rotation.z = -THREE.MathUtils.degToRad(this.outerRingState.angleDeg);
+      }
+      if (this.outerScaleMaterial) {
+        const outerActive =
+          this.outerRingHovered ||
+          this.outerRingState.dragging ||
+          Math.abs(this.outerRingState.velocityDeg) > 1.2
+            ? 0.82
+            : 0;
+        this.outerRingHighlight = expDamp(this.outerRingHighlight, outerActive, 8.5, wallDt);
+        this.outerScaleMaterial.uniforms.uHighlight.value = this.outerRingHighlight;
       }
 
       // Advance concentric interactive rings
@@ -871,6 +979,12 @@ export class OpticalCoreEngine {
       this.snapshot.ringAngles.aperture = this.rings.aperture.angle;
       this.snapshot.ringAngles.circuit = this.rings.circuit.angle;
       this.snapshot.ringAngles.bezel = this.rings.bezel.angle;
+      this.snapshot.ringVelocities.aperture = this.rings.aperture.velocity;
+      this.snapshot.ringVelocities.circuit = this.rings.circuit.velocity;
+      this.snapshot.ringVelocities.bezel = this.rings.bezel.velocity;
+      this.snapshot.outerRingAngleDeg = this.outerRingState.angleDeg;
+      this.snapshot.outerRingNormalizedDeg = outerRes.normalizedDeg;
+      this.snapshot.outerRingVelocityDeg = this.outerRingState.velocityDeg;
       this.callbacks.onFrame?.(this.snapshot);
 
       if (this.isSoftwareGl) {

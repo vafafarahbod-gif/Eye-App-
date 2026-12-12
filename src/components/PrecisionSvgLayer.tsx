@@ -11,17 +11,29 @@ interface PrecisionSvgLayerProps {
   hoveredId: string | null;
   coreActive: boolean;
   onSelectInstrument: (instrument: InstrumentSpec) => void;
-  onHoverInstrument: (id: string | null) => void;
+  onHoverInstrument: (instrument: InstrumentSpec | null) => void;
+  onPressInstrument: (instrument: InstrumentSpec) => void;
+  onReleaseInstrument: (instrument: InstrumentSpec) => void;
+  onTrackOrGraphPointerMove: (instrument: InstrumentSpec, localX: number, localY: number) => void;
 }
 
 const ORBITAL_INSTRUMENTS = INSTRUMENTS.filter((i) => i.category === 'orbital');
 
 export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLayerProps>(
   function PrecisionSvgLayer(
-    { selectedId, hoveredId, coreActive, onSelectInstrument, onHoverInstrument },
+    {
+      selectedId,
+      hoveredId,
+      coreActive,
+      onSelectInstrument,
+      onHoverInstrument,
+      onPressInstrument,
+      onReleaseInstrument,
+      onTrackOrGraphPointerMove,
+    },
     ref,
   ) {
-    const outerVernierRef = useRef<SVGGElement | null>(null);
+    const outerScaleGroupRef = useRef<SVGGElement | null>(null);
     const scannerRef = useRef<SVGGElement | null>(null);
     const orbitalRefs = useRef<Record<string, SVGGElement | null>>({});
     const orbitalCounterRefs = useRef<Record<string, SVGGElement | null>>({});
@@ -31,10 +43,10 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
       updateFrame(snapshot: EngineFrameSnapshot, orbitBoosts: Record<string, number>) {
         const t = snapshot.simTime;
 
-        // Subtle sweeping outer scale vernier needles
-        if (outerVernierRef.current) {
-          const outerDeg = (t * 2.2) % 360;
-          outerVernierRef.current.setAttribute('transform', `rotate(${outerDeg.toFixed(2)} 500 500)`);
+        // Lock outer scale vernier needles & rotating index pointers strictly to the mechanical outer measurement ring
+        if (outerScaleGroupRef.current) {
+          const deg = snapshot.outerRingAngleDeg;
+          outerScaleGroupRef.current.setAttribute('transform', `rotate(${deg.toFixed(3)} 500 500)`);
         }
 
         if (scannerRef.current) {
@@ -42,24 +54,25 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
           scannerRef.current.setAttribute('transform', `rotate(${scanDeg.toFixed(2)} 500 500)`);
         }
 
-        // Core activation outer breathing hairline
         if (coreRingRef.current) {
           const opacity = 0.16 + snapshot.coreHoverBlend * 0.35 + snapshot.coreActiveBlend * 0.55;
           coreRingRef.current.style.opacity = opacity.toFixed(3);
         }
 
-        // Independent miniature orbital rotations
         for (const inst of ORBITAL_INSTRUMENTS) {
           const boost = orbitBoosts[inst.id] ?? 0;
           const speed = (inst.orbitSpeed ?? 0.5) * (1 + snapshot.coreActiveBlend * 0.45);
-          const deg = ((t * speed * 57.2958 + boost) % 360);
+          const deg = (t * speed * 57.2958 + boost) % 360;
           const el = orbitalRefs.current[inst.id];
           if (el) {
             el.setAttribute('transform', `rotate(${deg.toFixed(2)} ${inst.x} ${inst.y})`);
           }
           const counterEl = orbitalCounterRefs.current[inst.id];
           if (counterEl) {
-            counterEl.setAttribute('transform', `rotate(${(-deg * 0.62).toFixed(2)} ${inst.x} ${inst.y})`);
+            counterEl.setAttribute(
+              'transform',
+              `rotate(${(-deg * 0.62).toFixed(2)} ${inst.x} ${inst.y})`,
+            );
           }
         }
       },
@@ -67,30 +80,48 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
 
     return (
       <div className="pointer-events-none absolute inset-0 h-full w-full">
-        {/* Vector Precision Scales, Rotating Orbits & Illuminated Calipers */}
+        {/* Vector Precision Scales, Rotating Outer-Ring Markers & Miniature Orbital Systems */}
         <svg
           viewBox="0 0 1000 1000"
           className="h-full w-full overflow-visible"
           aria-hidden="true"
         >
-          <defs>
-            <linearGradient id="hudCyanGold" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#36D4FF" stopOpacity="0.9" />
-              <stop offset="100%" stopColor="#D8BD86" stopOpacity="0.9" />
-            </linearGradient>
-          </defs>
+          {/* Stationary Top Vernier Reference Witness Mark (fixed on outer housing at 12:00) */}
+          <g opacity="0.72">
+            <polygon points="500,19 496.5,12.5 503.5,12.5" fill="#D8BD86" />
+          </g>
 
-          {/* Outer Scale Moving Vernier Index Needles */}
-          <g ref={outerVernierRef} opacity="0.62">
-            <line x1="500" y1="22" x2="500" y2="42" stroke="#D8BD86" strokeWidth="1.4" />
-            <circle cx="500" cy="32" r="2.1" fill="#36D4FF" />
-            <line x1="500" y1="958" x2="500" y2="978" stroke="#36D4FF" strokeWidth="1.2" />
-            <line x1="22" y1="500" x2="42" y2="500" stroke="#D8BD86" strokeWidth="1.2" />
-            <line x1="958" y1="500" x2="978" y2="500" stroke="#8CE8FF" strokeWidth="1.2" />
+          {/* Outer Measurement Scale Attached Vernier Markers (rotates strictly with outer ring!) */}
+          <g ref={outerScaleGroupRef} opacity="0.72">
+            <line x1="500" y1="22" x2="500" y2="47" stroke="#D8BD86" strokeWidth="1.6" />
+            <circle cx="500" cy="34" r="2.2" fill="#36D4FF" />
+            <line x1="500" y1="953" x2="500" y2="978" stroke="#36D4FF" strokeWidth="1.3" />
+            <line x1="22" y1="500" x2="47" y2="500" stroke="#D8BD86" strokeWidth="1.3" />
+            <line x1="953" y1="500" x2="978" y2="500" stroke="#8CE8FF" strokeWidth="1.3" />
+            {/* 12 subtle luminous index pips aligned with the 30-degree major detents */}
+            {Array.from({ length: 12 }).map((_, idx) => {
+              const rad = ((idx * 30 - 90) * Math.PI) / 180;
+              const x1 = 500 + Math.cos(rad) * 452;
+              const y1 = 500 + Math.sin(rad) * 452;
+              const x2 = 500 + Math.cos(rad) * 462;
+              const y2 = 500 + Math.sin(rad) * 462;
+              return (
+                <line
+                  key={`major-${idx}`}
+                  x1={x1.toFixed(1)}
+                  y1={y1.toFixed(1)}
+                  x2={x2.toFixed(1)}
+                  y2={y2.toFixed(1)}
+                  stroke={idx % 3 === 0 ? '#FFA43A' : '#D8BD86'}
+                  strokeWidth={idx % 3 === 0 ? '1.35' : '0.85'}
+                  opacity="0.65"
+                />
+              );
+            })}
           </g>
 
           {/* Subtle Precision Optical Calibration Hairline */}
-          <g ref={scannerRef} opacity="0.22">
+          <g ref={scannerRef} opacity="0.20">
             <line
               x1="500"
               y1="68"
@@ -100,7 +131,7 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
               strokeWidth="0.7"
               strokeDasharray="2 4"
             />
-            <circle cx="500" cy="48" r="1.6" fill="#E8F7FF" />
+            <circle cx="500" cy="52" r="1.5" fill="#E8F7FF" />
           </g>
 
           {/* Central Core Subtle Luminous Reticle Ring */}
@@ -126,7 +157,6 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
 
             return (
               <g key={inst.id} opacity="0.78">
-                {/* Primary rotating orbital track + planetary node */}
                 <g
                   ref={(node) => {
                     orbitalRefs.current[inst.id] = node;
@@ -142,12 +172,7 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
                     strokeDasharray={`${(rOuter * 0.55).toFixed(1)} ${(rOuter * 0.95).toFixed(1)}`}
                     opacity="0.55"
                   />
-                  <circle
-                    cx={inst.x + rOuter}
-                    cy={inst.y}
-                    r="2.1"
-                    fill={dotPrimary}
-                  />
+                  <circle cx={inst.x + rOuter} cy={inst.y} r="2.1" fill={dotPrimary} />
                   <line
                     x1={inst.x + rOuter - 5}
                     y1={inst.y}
@@ -159,7 +184,6 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
                   />
                 </g>
 
-                {/* Counter-rotating inner orbital reticle */}
                 <g
                   ref={(node) => {
                     orbitalCounterRefs.current[inst.id] = node;
@@ -232,10 +256,20 @@ export const PrecisionSvgLayer = forwardRef<PrecisionSvgHandle, PrecisionSvgLaye
               data-instrument-id={inst.id}
               aria-label={`${inst.name} (${inst.code})`}
               aria-pressed={inst.id === 'central-core' ? coreActive : isSelected}
-              onMouseEnter={() => onHoverInstrument(inst.id)}
+              onMouseEnter={() => onHoverInstrument(inst)}
               onMouseLeave={() => onHoverInstrument(null)}
-              onFocus={() => onHoverInstrument(inst.id)}
+              onFocus={() => onHoverInstrument(inst)}
               onBlur={() => onHoverInstrument(null)}
+              onPointerDown={() => onPressInstrument(inst)}
+              onPointerUp={() => onReleaseInstrument(inst)}
+              onPointerMove={(e) => {
+                if (inst.category === 'track' || inst.category === 'waveform') {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const lx = (e.clientX - rect.left) / Math.max(1, rect.width);
+                  const ly = (e.clientY - rect.top) / Math.max(1, rect.height);
+                  onTrackOrGraphPointerMove(inst, lx, ly);
+                }
+              }}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectInstrument(inst);

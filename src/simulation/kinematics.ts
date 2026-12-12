@@ -1,8 +1,10 @@
 import { INTERACTIVE_RINGS, RingSpec } from './instruments';
+import { DEFAULT_OUTER_RING_CONFIG, OuterRingConfig } from './outerRingPhysics';
 
 export type RenderQuality = 'auto' | 'high' | 'medium' | 'low';
 
 export interface HudSettings {
+  // Visual & rendering
   animationSpeed: number; // 0.1 .. 2.5
   particleDensity: number; // 0.25 .. 1.5
   energyIntensity: number; // 0.3 .. 2.0
@@ -10,7 +12,27 @@ export interface HudSettings {
   ringRotationSpeed: number; // 0.0 .. 2.5
   quality: RenderQuality;
   parallaxIntensity: number; // 0.0 .. 1.5
-  soundEnabled: boolean; // default false
+
+  // Audio controls
+  soundEnabled: boolean; // master unmuted state (kept synced with !muted)
+  muted: boolean;
+  masterVolume: number; // 0 .. 1
+  ambientVolume: number; // 0 .. 1
+  mechanicalVolume: number; // 0 .. 1
+  electronicVolume: number; // 0 .. 1
+  coreVolume: number; // 0 .. 1
+  buttonVolume: number; // 0 .. 1
+  hoverVolume: number; // 0 .. 1
+  spatialAudio: boolean;
+  mechanicalDetents: boolean;
+  audioIntensity: number; // 0.2 .. 1.6
+
+  // Outer measurement ring controls
+  outerRingScrollSensitivity: number; // 0.25 .. 3.0
+  outerRingInertia: number; // 0.2 .. 2.5
+  outerRingFriction: number; // 0.5 .. 6.0
+  outerRingSnapPrecisionDeg: number; // 0.5 | 1 | 2.5 | 5 | 15
+  outerRingReverseDirection: boolean;
 }
 
 export const DEFAULT_HUD_SETTINGS: HudSettings = {
@@ -21,8 +43,61 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   ringRotationSpeed: 1.0,
   quality: 'auto',
   parallaxIntensity: 0.65,
-  soundEnabled: false,
+
+  soundEnabled: true,
+  muted: false,
+  masterVolume: 0.72,
+  ambientVolume: 0.36,
+  mechanicalVolume: 0.78,
+  electronicVolume: 0.68,
+  coreVolume: 0.76,
+  buttonVolume: 0.64,
+  hoverVolume: 0.48,
+  spatialAudio: true,
+  mechanicalDetents: true,
+  audioIntensity: 1.0,
+
+  outerRingScrollSensitivity: DEFAULT_OUTER_RING_CONFIG.scrollSensitivity,
+  outerRingInertia: DEFAULT_OUTER_RING_CONFIG.inertia,
+  outerRingFriction: DEFAULT_OUTER_RING_CONFIG.friction,
+  outerRingSnapPrecisionDeg: DEFAULT_OUTER_RING_CONFIG.snapPrecisionDeg,
+  outerRingReverseDirection: DEFAULT_OUTER_RING_CONFIG.reverseDirection,
 };
+
+const STORAGE_KEY = 'aethel-optical-core-settings-v2';
+
+export function loadPersistedSettings(): HudSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_HUD_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_HUD_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<HudSettings>;
+    const merged: HudSettings = { ...DEFAULT_HUD_SETTINGS, ...parsed };
+    merged.soundEnabled = !merged.muted;
+    return merged;
+  } catch {
+    return { ...DEFAULT_HUD_SETTINGS };
+  }
+}
+
+export function savePersistedSettings(settings: HudSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function extractOuterRingConfig(settings: HudSettings): OuterRingConfig {
+  return {
+    scrollSensitivity: settings.outerRingScrollSensitivity,
+    inertia: settings.outerRingInertia,
+    friction: settings.outerRingFriction,
+    snapPrecisionDeg: settings.outerRingSnapPrecisionDeg,
+    reverseDirection: settings.outerRingReverseDirection,
+  };
+}
 
 export interface CameraTargetState {
   zoom: number;
@@ -39,6 +114,9 @@ export interface RingKinematicsState {
 export const MIN_ZOOM = 0.92;
 export const MAX_ZOOM = 3.2;
 
+export const OUTER_MEASUREMENT_RING_INNER_NORM = 0.448;
+export const OUTER_MEASUREMENT_RING_OUTER_NORM = 0.486;
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
@@ -47,10 +125,6 @@ export function expDamp(current: number, target: number, lambda: number, dt: num
   return current + (target - current) * (1 - Math.exp(-lambda * Math.max(0, dt)));
 }
 
-/**
- * Computes maximum pan offset in normalized [-1..1] units for a given zoom level
- * so the circular instrument never drifts completely off-screen.
- */
 export function maxPanForZoom(zoom: number): number {
   if (zoom <= 1.0) return 0;
   return clamp((zoom - 1.0) * 0.42, 0, 0.72);
@@ -68,9 +142,6 @@ export function clampCameraState(state: CameraTargetState): CameraTargetState {
   };
 }
 
-/**
- * Zooms smoothly around a normalized pointer point (nx, ny in [-0.5..0.5]).
- */
 export function zoomAroundPoint(
   current: CameraTargetState,
   zoomFactor: number,
@@ -91,9 +162,6 @@ export function zoomAroundPoint(
   });
 }
 
-/**
- * Shortest signed angular difference in radians (-PI..PI].
- */
 export function shortestAngleDelta(fromRad: number, toRad: number): number {
   let diff = toRad - fromRad;
   while (diff > Math.PI) diff -= Math.PI * 2;
@@ -101,9 +169,6 @@ export function shortestAngleDelta(fromRad: number, toRad: number): number {
   return diff;
 }
 
-/**
- * Identifies which interactive concentric ring corresponds to a normalized radial distance r (0..0.5).
- */
 export function hitTestRing(normRadius: number): RingSpec | null {
   for (const ring of INTERACTIVE_RINGS) {
     if (normRadius >= ring.innerNorm && normRadius <= ring.outerNorm) {
@@ -113,9 +178,13 @@ export function hitTestRing(normRadius: number): RingSpec | null {
   return null;
 }
 
-/**
- * Advances ring angle & inertial velocity over dt seconds.
- */
+export function isOnOuterMeasurementRing(normRadius: number): boolean {
+  return (
+    normRadius >= OUTER_MEASUREMENT_RING_INNER_NORM &&
+    normRadius <= OUTER_MEASUREMENT_RING_OUTER_NORM
+  );
+}
+
 export function stepRingKinematics(
   state: RingKinematicsState,
   baseSpeed: number,
@@ -128,7 +197,8 @@ export function stepRingKinematics(
   if (state.dragging) {
     return state;
   }
-  const idleVelocity = baseSpeed * ringSpeedMultiplier * animationSpeed * (1 + coreActiveBoost * 0.65);
+  const idleVelocity =
+    baseSpeed * ringSpeedMultiplier * animationSpeed * (1 + coreActiveBoost * 0.65);
   const damping = Math.exp(-2.8 * safeDt);
   const nextVelocity = state.velocity * damping;
   const nextAngle = state.angle + (idleVelocity + nextVelocity) * safeDt;
@@ -139,9 +209,6 @@ export function stepRingKinematics(
   };
 }
 
-/**
- * Computes adaptive GPU particle count based on quality preset and user density multiplier.
- */
 export function resolveParticleCount(
   quality: RenderQuality,
   densityMultiplier: number,

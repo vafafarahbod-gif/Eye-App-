@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import { EngineFrameSnapshot } from '../webgl/OpticalCoreEngine';
 
 export interface WaveformCanvasHandle {
@@ -6,10 +6,86 @@ export interface WaveformCanvasHandle {
 }
 
 const CANVAS_SIZE = 1000;
+const WF_COLS = 84;
+const WF_ROWS = 40;
+
+/**
+ * Maps normalized spectral magnitude [0..1] to the authentic Aethel Optical Core palette:
+ * deep navy -> steel -> electric cyan -> ice blue -> champagne gold -> warm amber -> optical white.
+ */
+function spectralColorRGBA(val: number): [number, number, number, number] {
+  const v = Math.max(0, Math.min(1, val));
+  if (v < 0.14) {
+    return [7, 13, 19, Math.round(v * 520)];
+  }
+  if (v < 0.42) {
+    const t = (v - 0.14) / 0.28;
+    return [
+      Math.round(16 + t * (54 - 16)),
+      Math.round(36 + t * (212 - 36)),
+      Math.round(48 + t * (255 - 48)),
+      Math.round(90 + t * 115),
+    ];
+  }
+  if (v < 0.72) {
+    const t = (v - 0.42) / 0.30;
+    return [
+      Math.round(54 + t * (216 - 54)),
+      Math.round(212 + t * (189 - 212)),
+      Math.round(255 + t * (134 - 255)),
+      Math.round(205 + t * 35),
+    ];
+  }
+  const t = (v - 0.72) / 0.28;
+  return [
+    Math.round(216 + t * (255 - 216)),
+    Math.round(189 + t * (196 - 189)),
+    Math.round(134 + t * (92 - 134)),
+    Math.round(240 + t * 15),
+  ];
+}
 
 export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
   function WaveformCanvasLayer(_props, ref) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const waterfallBufferRef = useRef<HTMLCanvasElement | null>(null);
+    const waterfallImageRef = useRef<ImageData | null>(null);
+    const lastWaterfallStepRef = useRef(0);
+
+    // Pre-allocate offscreen waterfall spectrogram buffer once
+    useEffect(() => {
+      const off = document.createElement('canvas');
+      off.width = WF_COLS;
+      off.height = WF_ROWS;
+      const octx = off.getContext('2d');
+      if (octx) {
+        const img = octx.createImageData(WF_COLS, WF_ROWS);
+        // Seed initial history rows so the waterfall is immediately rich on first paint
+        for (let row = 0; row < WF_ROWS; row++) {
+          const fakeT = -row * 0.045;
+          for (let col = 0; col < WF_COLS; col++) {
+            const f = col / (WF_COLS - 1);
+            const ridgeA = Math.exp(-Math.pow((f - (0.28 + 0.14 * Math.sin(fakeT * 1.1))) * 9.5, 2));
+            const ridgeB = Math.exp(-Math.pow((f - (0.66 + 0.12 * Math.cos(fakeT * 0.85))) * 11.0, 2));
+            const ripple = 0.22 * (0.5 + 0.5 * Math.sin(f * 26 + fakeT * 4.2));
+            const val = Math.min(1, ridgeA * 0.72 + ridgeB * 0.64 + ripple * 0.45);
+            const [r, g, b, a] = spectralColorRGBA(val);
+            const idx = (row * WF_COLS + col) * 4;
+            img.data[idx] = r;
+            img.data[idx + 1] = g;
+            img.data[idx + 2] = b;
+            img.data[idx + 3] = a;
+          }
+        }
+        octx.putImageData(img, 0, 0);
+        waterfallBufferRef.current = off;
+        waterfallImageRef.current = img;
+      }
+      return () => {
+        waterfallBufferRef.current = null;
+        waterfallImageRef.current = null;
+      };
+    }, []);
 
     useImperativeHandle(ref, () => ({
       renderFrame(snapshot: EngineFrameSnapshot, energyIntensity: number) {
@@ -22,8 +98,85 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         const boost = 1 + snapshot.coreActiveBlend * 0.45;
         const intensity = Math.min(1.6, energyIntensity * boost);
 
+        // Advance real-time spectral frequency waterfall spectrogram (~30 rows/sec)
+        const wfCanvas = waterfallBufferRef.current;
+        const wfImg = waterfallImageRef.current;
+        const nowMs = performance.now();
+        if (wfCanvas && wfImg && nowMs - lastWaterfallStepRef.current >= 32) {
+          lastWaterfallStepRef.current = nowMs;
+          const data = wfImg.data;
+          const rowBytes = WF_COLS * 4;
+          // Shift existing waterfall history down by 1 row
+          data.copyWithin(rowBytes, 0, data.length - rowBytes);
+
+          // Synthesize fresh top spectral row reactive to core energy, pulse shockwave, and outer-ring velocity
+          const dopplerShift = Math.max(-0.22, Math.min(0.22, snapshot.outerRingVelocityDeg / 260));
+          const ringExcite = Math.min(0.45, Math.abs(snapshot.outerRingVelocityDeg) / 140);
+          const pulseExcite = snapshot.pulseStrength * 0.55;
+
+          for (let col = 0; col < WF_COLS; col++) {
+            const f = col / (WF_COLS - 1);
+            const c1 = 0.28 + 0.14 * Math.sin(t * 1.15) + dopplerShift * 0.55;
+            const c2 = 0.65 + 0.13 * Math.cos(t * 0.88 + 0.7) - dopplerShift * 0.45;
+            const c3 = 0.48 + 0.24 * Math.sin(t * 2.3 + snapshot.ringAngles.circuit);
+
+            const ridge1 = Math.exp(-Math.pow((f - c1) * 9.5, 2)) * (0.68 + snapshot.coreActiveBlend * 0.25);
+            const ridge2 = Math.exp(-Math.pow((f - c2) * 11.0, 2)) * (0.62 + ringExcite * 0.5);
+            const ridge3 = Math.exp(-Math.pow((f - c3) * 18.0, 2)) * (0.38 + pulseExcite);
+            const noise = 0.16 * (0.5 + 0.5 * Math.sin(f * 41.0 + t * 6.8) * Math.cos(f * 17.0 - t * 3.9));
+
+            const mag = Math.min(
+              1,
+              (ridge1 + ridge2 + ridge3 + noise) * Math.min(1.35, 0.78 + energyIntensity * 0.28),
+            );
+            const [r, g, b, a] = spectralColorRGBA(mag);
+            const idx = col * 4;
+            data[idx] = r;
+            data[idx + 1] = g;
+            data[idx + 2] = b;
+            data[idx + 3] = a;
+          }
+          const octx = wfCanvas.getContext('2d');
+          octx?.putImageData(wfImg, 0, 0);
+        }
+
         ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
         ctx.save();
+
+        // 0. Real-Time Spectral Frequency Waterfall Analysis Canvas Layer in Bottom Instrumentation Module
+        // Embedded cleanly inside the lower-center-left & lower-center-right analytical chart bays
+        if (wfCanvas) {
+          // Primary Bottom-Left/Center Spectral Waterfall Spectrogram Bay (below 303743390 / Ranney Points)
+          ctx.save();
+          ctx.translate(396, 892);
+          ctx.rotate((19 * Math.PI) / 180);
+          ctx.globalAlpha = 0.78;
+          ctx.fillStyle = 'rgba(6, 13, 20, 0.76)';
+          ctx.fillRect(-35, -14, 70, 28);
+          ctx.drawImage(wfCanvas, -34, -13, 68, 26);
+          // Precision calibrated frequency gridlines & subtle metallic hairline bezel
+          ctx.strokeStyle = 'rgba(140, 232, 255, 0.34)';
+          ctx.lineWidth = 0.7;
+          ctx.strokeRect(-34.5, -13.5, 69, 27);
+          ctx.beginPath();
+          for (let gx = -17; gx <= 17; gx += 17) {
+            ctx.moveTo(gx, -13);
+            ctx.lineTo(gx, 13);
+          }
+          ctx.strokeStyle = 'rgba(216, 189, 134, 0.18)';
+          ctx.lineWidth = 0.5;
+          ctx.stroke();
+          ctx.restore();
+
+          // Companion Bottom-Right Harmonic Waterfall Strip (integrated behind the amber peak recorder)
+          ctx.save();
+          ctx.translate(631, 871);
+          ctx.rotate((-11 * Math.PI) / 180);
+          ctx.globalAlpha = 0.42;
+          ctx.drawImage(wfCanvas, -22, -13, 44, 27);
+          ctx.restore();
+        }
+
         ctx.globalCompositeOperation = 'lighter';
 
         // 1. Top-right Green Phosphor Matrix Display (695, 114, +24 deg)
@@ -44,7 +197,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             }
           }
         }
-        // Subtle horizontal scan sweep on green matrix
         const scanY = -9 + ((t * 12) % 18);
         ctx.fillStyle = `rgba(165, 255, 200, ${0.28 * intensity})`;
         ctx.fillRect(-15, scanY, 31, 1.4);
@@ -65,7 +217,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         }
         ctx.restore();
 
-        // 3. Top-left Numerical Data Table subtle live scan & highlight cells (294, 194, -35 deg)
+        // 3. Top-left Numerical Data Table subtle live scan (294, 194, -35 deg)
         ctx.save();
         ctx.translate(294, 194);
         ctx.rotate((-35 * Math.PI) / 180);
@@ -102,7 +254,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
           const colorPrefix = barColors[i % barColors.length];
           ctx.fillStyle = `${colorPrefix}${0.45 * intensity})`;
           ctx.fillRect(x, -halfH * 0.55, 2.2, halfH);
-          // Bright tip cap
           ctx.fillStyle = `${colorPrefix}${0.75 * intensity})`;
           ctx.fillRect(x, -halfH * 0.55 - 1.5, 2.2, 1.5);
         }
@@ -135,7 +286,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         }
         ctx.restore();
 
-        // 7. Bottom-Center-Right Amber Peak Waveform Chart (604, 882, -12 deg)
+        // 7. Bottom-Center-Right Amber Peak Waveform Chart (632, 868, -11 deg)
         ctx.save();
         ctx.translate(632, 868);
         ctx.rotate((-11 * Math.PI) / 180);
@@ -156,7 +307,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.lineWidth = 1.6;
         ctx.stroke();
 
-        // Glowing trace bead riding the amber peak chart
         const peakCursor = (t * 0.28) % 1;
         const pcX = -22 + peakCursor * 44;
         const pcEnv = Math.sin(peakCursor * Math.PI);
@@ -170,18 +320,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.fill();
         ctx.restore();
 
-        // 8. Bottom-Center-Left Cyan Histogram & Mini Oscilloscope (382, 868, +21 deg)
-        ctx.save();
-        ctx.translate(418, 882);
-        ctx.rotate((18 * Math.PI) / 180);
-        for (let i = 0; i < 10; i++) {
-          const h = 5 + (0.5 + 0.5 * Math.sin(t * 2.7 + i * 0.85)) * 18 * Math.min(1.2, intensity);
-          ctx.fillStyle = `rgba(54, 212, 255, ${0.46 * intensity})`;
-          ctx.fillRect(-16 + i * 3.4, 12 - h, 1.9, h);
-        }
-        ctx.restore();
-
-        // Mini oscilloscope wave inside circular dial at (350, 860)
+        // 8. Bottom-Center-Left Cyan Histogram & Mini Oscilloscope (349, 860)
         ctx.save();
         ctx.translate(349, 860);
         ctx.rotate((22 * Math.PI) / 180);
@@ -198,7 +337,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.stroke();
         ctx.restore();
 
-        // 9. Bottom-Left Stress / Mnque Analytical Golden Spline Curve (242, 788, +41 deg)
+        // 9. Bottom-Left Stress / Mnque Analytical Golden Spline Curve (239, 786, +41 deg)
         ctx.save();
         ctx.translate(239, 786);
         ctx.rotate((41 * Math.PI) / 180);
@@ -217,7 +356,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.lineWidth = 1.35;
         ctx.stroke();
 
-        // Secondary faint cyan harmonic envelope
         ctx.beginPath();
         for (let i = 0; i <= stressSamples; i++) {
           const u = i / stressSamples;
@@ -230,7 +368,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.lineWidth = 0.85;
         ctx.stroke();
 
-        // Moving luminous amber node along Stress curve
         const su = (t * 0.22) % 1;
         const sx = -48 + su * 96;
         const sy =
@@ -253,7 +390,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.arc(172, 282, 18, 0, Math.PI * 2);
         ctx.fill();
 
-        // Sliding measurement marker traveling along left curved track r=394
         const trackPhase = 0.5 + 0.45 * Math.sin(t * 0.38);
         const trackAngle = 2.42 + trackPhase * (3.85 - 2.42);
         const tx = 500 + Math.cos(trackAngle) * 394;
@@ -267,7 +403,6 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ctx.arc(tx, ty, 11, 0, Math.PI * 2);
         ctx.fill();
 
-        // Secondary cyan telemetry tracer on inner left track r=362
         const trackPhase2 = 0.5 + 0.46 * Math.cos(t * 0.29 + 1.1);
         const trackAngle2 = 2.48 + trackPhase2 * (3.78 - 2.48);
         const tx2 = 500 + Math.cos(trackAngle2) * 362;
@@ -286,6 +421,7 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         ref={canvasRef}
         width={CANVAS_SIZE}
         height={CANVAS_SIZE}
+        data-testid="spectral-waveform-canvas"
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
