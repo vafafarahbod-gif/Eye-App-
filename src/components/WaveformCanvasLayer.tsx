@@ -12,6 +12,8 @@ export interface WaterfallFxConfig {
   waterfallGlowBoost: number;
   waterfallPersistence: number;
   waterfallScanlineWake: number;
+  waterfallBurnInEnabled: boolean;
+  waterfallBurnInDecay: number;
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number;
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -61,6 +63,8 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
         const waterfallGlowBoost = fx?.waterfallGlowBoost ?? 1.35;
         const waterfallPersistence = fx?.waterfallPersistence ?? 0.78;
         const waterfallScanlineWake = fx?.waterfallScanlineWake ?? 0.72;
+        const waterfallBurnInEnabled = fx?.waterfallBurnInEnabled ?? true;
+        const waterfallBurnInDecay = fx?.waterfallBurnInDecay ?? 0.72;
         const bloomTintPreset = fx?.waterfallBloomTintPreset ?? 'optical';
         const bloomTintMix = fx?.waterfallBloomTintMix ?? 0.55;
         const waveformProfile = fx?.waterfallWaveformProfile ?? 'harmonic-resonance';
@@ -81,6 +85,9 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             energyIntensity,
             waterfallPersistence,
             waveformProfile,
+            waterfallBurnInEnabled,
+            waterfallBurnInDecay,
+            waterfallBurnInEnabled,
           );
           lastWaterfallStepRef.current = nowMs;
         } else if (pipeline && nowMs - lastWaterfallStepRef.current >= 32) {
@@ -95,6 +102,8 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             energyIntensity,
             persistence: waterfallPersistence,
             profile: waveformProfile,
+            burnInEnabled: waterfallBurnInEnabled,
+            burnInDecay: waterfallBurnInDecay,
           });
         }
 
@@ -121,6 +130,8 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             waterfallGlowBoost,
             waterfallPersistence,
             waterfallScanlineWake,
+            waterfallBurnInEnabled,
+            waterfallBurnInDecay,
             bloomTintPreset,
             bloomTintMix,
             scanlinePitchPx: 1.75,
@@ -147,6 +158,8 @@ export const WaveformCanvasLayer = forwardRef<WaveformCanvasHandle>(
             waterfallGlowBoost: waterfallGlowBoost * 0.68,
             waterfallPersistence,
             waterfallScanlineWake,
+            waterfallBurnInEnabled,
+            waterfallBurnInDecay,
             bloomTintPreset,
             bloomTintMix,
             scanlinePitchPx: 1.8,

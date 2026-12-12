@@ -3,15 +3,18 @@ import assert from 'node:assert/strict';
 import {
   applyBloomTintToPixelBuffer,
   computeBloomThresholdRGBA,
+  computeBurnInRGBA,
   computeCrtTelemetry,
   computeMultiPassEmissionAlphas,
   computePersistenceTrailRGBA,
   computeScanlineWakeIntensity,
   computeSpectralRow,
   getWaterfallWaveformProfile,
+  resolveBurnInDecayParams,
   resolvePhosphorDecayParams,
   resolveRealtimeBloomTint,
   spectralColorRGBA,
+  stepBurnInField,
   stepPersistenceField,
   WATERFALL_WAVEFORM_PROFILES,
 } from './waterfallPostFx';
@@ -250,4 +253,73 @@ test('computeCrtTelemetry and computeMultiPassEmissionAlphas respond to waterfal
   assert.ok(highPersist.tightCoreAlpha > highPersist.midCoronaAlpha);
   assert.ok(highPersist.midCoronaAlpha > highPersist.wideHalationAlpha);
   assert.ok(highPersist.hotCoreOverdriveAlpha > 0.2);
+});
+
+test('resolveBurnInDecayParams disables burn-in cleanly and maps enabled retention half-life monotonically', () => {
+  const off = resolveBurnInDecayParams(0.85, false);
+  assert.equal(off.chargeRate, 0);
+  assert.equal(off.compositeAlpha, 0);
+  assert.equal(off.retentionSeconds, 0);
+
+  const shortDecay = resolveBurnInDecayParams(0.15, true);
+  const midDecay = resolveBurnInDecayParams(0.6, true);
+  const longDecay = resolveBurnInDecayParams(0.95, true);
+
+  assert.ok(shortDecay.decayFactor < midDecay.decayFactor && midDecay.decayFactor < longDecay.decayFactor);
+  assert.ok(shortDecay.retentionSeconds < midDecay.retentionSeconds && midDecay.retentionSeconds < longDecay.retentionSeconds);
+  assert.ok(longDecay.decayFactor < 1 && longDecay.retentionSeconds > 2.5);
+  assert.ok(shortDecay.compositeAlpha > 0.2 && longDecay.compositeAlpha > shortDecay.compositeAlpha);
+});
+
+test('stepBurnInField accumulates screen-fixed phosphor scars, decays exponentially, and clears when toggled off', () => {
+  const cols = 4;
+  const rows = 4;
+  const total = cols * rows;
+  const burn = new Float32Array(total);
+  const instant = new Float32Array(total);
+  const persist = new Float32Array(total);
+
+  // Strike fixed screen coordinate (row 1, col 2) repeatedly
+  const targetIdx = 1 * cols + 2;
+  instant[targetIdx] = 0.96;
+  persist[targetIdx] = 0.92;
+  for (let i = 0; i < 8; i++) {
+    stepBurnInField(burn, instant, persist, cols, rows, true, 0.14, 0.985);
+  }
+  const etchedLevel = burn[targetIdx];
+  assert.ok(etchedLevel > 0.45, 'repeated high-energy strikes should accumulate phosphor burn-in');
+  // Must stay strictly screen-fixed (never scroll down to row 2, col 2)
+  assert.equal(burn[2 * cols + 2], 0, 'burn-in field must remain locked in screen coordinates');
+
+  // Remove live signal and verify smooth exponential decay (still visibly lingering after 15 steps)
+  instant.fill(0);
+  persist.fill(0);
+  for (let i = 0; i < 15; i++) {
+    stepBurnInField(burn, instant, persist, cols, rows, true, 0.14, 0.985);
+  }
+  assert.ok(
+    burn[targetIdx] > etchedLevel * 0.65 && burn[targetIdx] < etchedLevel,
+    'burn-in trace should decay gradually while enabled',
+  );
+
+  // Toggle burn-in off: must rapidly degauss without accumulating even under high input
+  instant[targetIdx] = 1.0;
+  persist[targetIdx] = 1.0;
+  for (let i = 0; i < 20; i++) {
+    stepBurnInField(burn, instant, persist, cols, rows, false, 0.14, 0.985);
+  }
+  assert.equal(burn[targetIdx], 0, 'toggling burn-in off must drain residual charge cleanly');
+});
+
+test('computeBurnInRGBA keeps unetched pixels transparent and renders warm oxidized phosphor ghosts', () => {
+  assert.deepEqual(computeBurnInRGBA(0.02), [0, 0, 0, 0]);
+
+  const faint = computeBurnInRGBA(0.25, { r: 54, g: 212, b: 255 }, 0.5);
+  const heavy = computeBurnInRGBA(0.92, { r: 255, g: 164, b: 58 }, 0.65);
+
+  for (const ch of [...faint, ...heavy]) {
+    assert.ok(ch >= 0 && ch <= 255);
+  }
+  assert.ok(heavy[3] > faint[3] && heavy[3] > 160, 'stronger burn-in should have higher visibility');
+  assert.ok(heavy[0] > heavy[2], 'oxidized phosphor scar under warm tint should stay amber-dominant');
 });

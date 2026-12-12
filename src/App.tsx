@@ -143,6 +143,8 @@ export default function App() {
           waterfallGlowBoost: settingsRef.current.waterfallGlowBoost,
           waterfallPersistence: settingsRef.current.waterfallPersistence,
           waterfallScanlineWake: settingsRef.current.waterfallScanlineWake,
+          waterfallBurnInEnabled: settingsRef.current.waterfallBurnInEnabled,
+          waterfallBurnInDecay: settingsRef.current.waterfallBurnInDecay,
           waterfallBloomTintPreset: settingsRef.current.waterfallBloomTintPreset,
           waterfallBloomTintMix: settingsRef.current.waterfallBloomTintMix,
           waterfallWaveformProfile: settingsRef.current.waterfallWaveformProfile,
@@ -752,6 +754,8 @@ export default function App() {
         waterfallGlowBoost={settings.waterfallGlowBoost}
         waterfallPersistence={settings.waterfallPersistence}
         waterfallScanlineWake={settings.waterfallScanlineWake}
+        waterfallBurnInEnabled={settings.waterfallBurnInEnabled}
+        waterfallBurnInDecay={settings.waterfallBurnInDecay}
         waterfallBloomTintPreset={settings.waterfallBloomTintPreset}
         waterfallBloomTintMix={settings.waterfallBloomTintMix}
         waterfallWaveformProfile={settings.waterfallWaveformProfile}

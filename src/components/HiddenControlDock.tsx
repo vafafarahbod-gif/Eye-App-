@@ -12,6 +12,7 @@ import {
 import { UiButtonPhase } from '../simulation/audio';
 import { HudSettings, RenderQuality } from '../simulation/kinematics';
 import {
+  resolveBurnInDecayParams,
   WATERFALL_WAVEFORM_PROFILES,
   WaterfallBloomTintPreset,
 } from '../simulation/waterfallPostFx';
@@ -576,6 +577,42 @@ export function HiddenControlDock({
                 onChange={(v) => onChangeSettings({ waterfallScanlineWake: v })}
               />
             </div>
+
+            {/* Toggleable CRT Phosphor Burn-In Persistence Trail Decay Row */}
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-4 rounded-md border border-[#B5C2C8]/12 bg-[#0A141E]/85 px-3 py-2">
+              <div className="flex items-center gap-3">
+                <ToggleButton
+                  label="CRT Phosphor Burn-In"
+                  active={settings.waterfallBurnInEnabled}
+                  {...btnBind('toggle-wf-burnin')}
+                  onClick={() => {
+                    const next = !settings.waterfallBurnInEnabled;
+                    onUiButtonSound('toggle-wf-burnin', next ? 'activate' : 'deactivate');
+                    onChangeSettings({ waterfallBurnInEnabled: next });
+                  }}
+                />
+                <span className="hidden text-[11px] text-[#B5C2C8]/80 md:inline">
+                  Screen-fixed afterimage retention &amp; exponential decay
+                </span>
+              </div>
+              <div className="w-full sm:w-64">
+                <ControlSlider
+                  id="ctrl-wf-burnin-decay"
+                  label="Burn-In Trail Decay"
+                  value={settings.waterfallBurnInDecay}
+                  min={0.15}
+                  max={0.98}
+                  step={0.01}
+                  disabled={!settings.waterfallBurnInEnabled}
+                  display={
+                    settings.waterfallBurnInEnabled
+                      ? `${resolveBurnInDecayParams(settings.waterfallBurnInDecay, true).retentionSeconds.toFixed(1)}s`
+                      : 'Off'
+                  }
+                  onChange={(v) => onChangeSettings({ waterfallBurnInDecay: v })}
+                />
+              </div>
+            </div>
           </div>
 
           <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-[#B5C2C8]/12 pt-3">
@@ -669,6 +706,7 @@ interface ControlSliderProps {
   max: number;
   step: number;
   display: string;
+  disabled?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -680,10 +718,11 @@ function ControlSlider({
   max,
   step,
   display,
+  disabled = false,
   onChange,
 }: ControlSliderProps) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className={`flex flex-col gap-1.5 transition-opacity ${disabled ? 'opacity-45' : ''}`}>
       <div className="flex items-center justify-between text-xs">
         <label htmlFor={id} className="text-[#B5C2C8]">
           {label}
@@ -697,8 +736,9 @@ function ControlSlider({
         max={max}
         step={step}
         value={value}
+        disabled={disabled}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="hud-slider w-full"
+        className="hud-slider w-full disabled:cursor-not-allowed"
       />
     </div>
   );

@@ -19,6 +19,8 @@ export interface HudSettings {
   waterfallGlowBoost: number; // 0.3 .. 2.2
   waterfallPersistence: number; // 0.0 .. 1.0
   waterfallScanlineWake: number; // 0.0 .. 1.0
+  waterfallBurnInEnabled: boolean;
+  waterfallBurnInDecay: number; // 0.0 .. 1.0
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number; // 0.0 .. 1.0
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -56,6 +58,8 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   waterfallGlowBoost: 1.35,
   waterfallPersistence: 0.78,
   waterfallScanlineWake: 0.72,
+  waterfallBurnInEnabled: true,
+  waterfallBurnInDecay: 0.72,
   waterfallBloomTintPreset: 'optical',
   waterfallBloomTintMix: 0.55,
   waterfallWaveformProfile: 'harmonic-resonance',

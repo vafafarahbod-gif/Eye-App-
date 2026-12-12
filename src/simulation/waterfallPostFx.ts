@@ -110,6 +110,10 @@ export interface SpectralRowInput {
   persistence?: number;
   /** Active scientific frequency waveform profile. */
   profile?: WaterfallWaveformProfileId;
+  /** Whether screen-fixed CRT phosphor burn-in accumulation is enabled. */
+  burnInEnabled?: boolean;
+  /** Adjustable CRT phosphor burn-in decay retention [0..1], default 0.72. */
+  burnInDecay?: number;
 }
 
 export interface PhosphorDecayParams {
@@ -118,6 +122,17 @@ export interface PhosphorDecayParams {
   trailOpacityScale: number;
   wakeSpanNorm: number;
   wakeIntensityScale: number;
+}
+
+export interface BurnInDecayParams {
+  /** Per-row phosphor etching accumulation rate for high-energy peaks. */
+  chargeRate: number;
+  /** Per-row exponential retention factor (< 1) governing long burn-in decay. */
+  decayFactor: number;
+  /** Master overlay compositing opacity for the burnt-in phosphor ghost layer. */
+  compositeAlpha: number;
+  /** Physical 50% retention half-life in seconds at 31.25 rows/sec (0 when disabled). */
+  retentionSeconds: number;
 }
 
 export interface CrtTelemetryState {
@@ -157,6 +172,10 @@ export interface WaterfallCrtRenderOptions {
   waterfallPersistence?: number;
   /** Adjustable scanline electron-beam wake decay [0..1], default 0.72. */
   waterfallScanlineWake?: number;
+  /** Toggleable screen-fixed CRT phosphor burn-in persistence trail decay effect. */
+  waterfallBurnInEnabled?: boolean;
+  /** Adjustable CRT phosphor burn-in trail decay retention [0..1], default 0.72. */
+  waterfallBurnInDecay?: number;
   /** Active real-time bloom color tinting preset. */
   bloomTintPreset?: WaterfallBloomTintPreset;
   /** Real-time bloom color tint strength [0..1], default 0.55. */
@@ -332,6 +351,40 @@ export function resolvePhosphorDecayParams(
     trailOpacityScale: 0.16 + p * 0.96,
     wakeSpanNorm: 0.08 + w * 0.46,
     wakeIntensityScale: 0.25 + w * 1.15,
+  };
+}
+
+/**
+ * Maps the toggleable CRT phosphor burn-in decay slider [0..1] to physical screen-space
+ * etching charge rate, exponential persistence decay factor, overlay opacity, and
+ * human-readable retention half-life in seconds.
+ */
+export function resolveBurnInDecayParams(
+  burnInDecayNorm = 0.72,
+  enabled = true,
+): BurnInDecayParams {
+  if (!enabled) {
+    return {
+      chargeRate: 0,
+      decayFactor: 0.72,
+      compositeAlpha: 0,
+      retentionSeconds: 0,
+    };
+  }
+  const d = Math.max(0, Math.min(1, burnInDecayNorm));
+  const curved = Math.pow(d, 0.72);
+  // Per-row retention factor at ~31.25 rows/s -> half-life spans ~0.55s up to ~7.4s
+  const decayFactor = 0.958 + curved * 0.039;
+  const chargeRate = 0.055 + d * 0.095;
+  const compositeAlpha = 0.24 + d * 0.38;
+  const rowsPerSec = 31.25;
+  const retentionSeconds = Math.log(2) / (-Math.log(decayFactor) * rowsPerSec);
+
+  return {
+    chargeRate,
+    decayFactor,
+    compositeAlpha,
+    retentionSeconds,
   };
 }
 
@@ -527,6 +580,102 @@ export function stepPersistenceField(
   }
 }
 
+/**
+ * Pure screen-fixed (non-scrolling) CRT phosphor burn-in persistence integrator.
+ * High-energy spectral traces repeatedly striking the same phosphor coordinates accumulate
+ * asymptotic fatigue charge, then decay slowly in place along an exponential afterglow curve.
+ */
+export function stepBurnInField(
+  burnInField: Float32Array,
+  instantaneousField: Float32Array,
+  persistenceField: Float32Array,
+  cols: number,
+  rows: number,
+  enabled: boolean,
+  chargeRate = 0.12,
+  decayFactor = 0.986,
+): void {
+  const total = cols * rows;
+  if (
+    burnInField.length < total ||
+    instantaneousField.length < total ||
+    persistenceField.length < total
+  ) {
+    return;
+  }
+
+  const safeDecay = Math.max(0.4, Math.min(0.9985, decayFactor));
+  const safeCharge = Math.max(0, Math.min(0.45, chargeRate));
+
+  if (!enabled) {
+    // Fast clean degauss fade-out when burn-in is toggled off
+    for (let i = 0; i < total; i++) {
+      const next = burnInField[i] * 0.78;
+      burnInField[i] = next > 0.008 ? next : 0;
+    }
+    return;
+  }
+
+  const threshold = 0.34;
+  const invSpan = 1 / (1 - threshold);
+
+  for (let i = 0; i < total; i++) {
+    const decayed = burnInField[i] * safeDecay;
+    const hit = Math.max(instantaneousField[i], persistenceField[i] * 0.88);
+    let next = decayed;
+    if (hit > threshold) {
+      const excess = Math.min(1, (hit - threshold) * invSpan);
+      const charge = excess * excess * safeCharge * (1 - decayed * 0.62);
+      next = Math.min(1, decayed + charge);
+    }
+    burnInField[i] = next > 0.008 ? next : 0;
+  }
+}
+
+/**
+ * Maps screen-fixed CRT phosphor burn-in intensity [0..1] into an oxidized phosphor
+ * afterimage RGBA value, harmonized with the active real-time bloom color tint.
+ */
+export function computeBurnInRGBA(
+  burnVal: number,
+  tint: RgbColor = { r: 102, g: 228, b: 255 },
+  tintMix = 0.55,
+): [number, number, number, number] {
+  const v = Math.max(0, Math.min(1, burnVal));
+  if (v <= 0.045) {
+    return [0, 0, 0, 0];
+  }
+  const norm = (v - 0.045) / 0.955;
+  const alpha = Math.round(Math.min(232, Math.pow(norm, 0.92) * 214));
+
+  // Aged phosphor fatigue gradient: cool teal-amber shadow -> warm oxidized champagne scar
+  let baseR: number;
+  let baseG: number;
+  let baseB: number;
+  if (norm < 0.55) {
+    const t = norm / 0.55;
+    baseR = 92 + t * (198 - 92);
+    baseG = 148 + t * (192 - 148);
+    baseB = 152 + t * (124 - 152);
+  } else {
+    const t = (norm - 0.55) / 0.45;
+    baseR = 198 + t * (252 - 198);
+    baseG = 192 + t * (206 - 192);
+    baseB = 124 + t * (112 - 124);
+  }
+
+  const mix = Math.max(0, Math.min(1, tintMix)) * 0.48;
+  const r = Math.round(baseR * (1 - mix) + tint.r * mix);
+  const g = Math.round(baseG * (1 - mix) + tint.g * mix);
+  const b = Math.round(baseB * (1 - mix) + tint.b * mix);
+  return [
+    Math.max(0, Math.min(255, r)),
+    Math.max(0, Math.min(255, g)),
+    Math.max(0, Math.min(255, b)),
+    alpha,
+  ];
+}
+
 export function spectralColorRGBA(val: number): [number, number, number, number] {
   const v = Math.max(0, Math.min(1, val));
   if (v < 0.14) {
@@ -695,6 +844,7 @@ export class WaterfallBufferPipeline {
   readonly rows: number;
   readonly baseCanvas: HTMLCanvasElement;
   readonly trailCanvas: HTMLCanvasElement;
+  readonly burnInCanvas: HTMLCanvasElement;
   readonly brightCanvas: HTMLCanvasElement;
   readonly tintedBrightCanvas: HTMLCanvasElement;
   readonly tightCanvas: HTMLCanvasElement;
@@ -703,6 +853,7 @@ export class WaterfallBufferPipeline {
 
   private readonly baseCtx: CanvasRenderingContext2D | null;
   private readonly trailCtx: CanvasRenderingContext2D | null;
+  private readonly burnInCtx: CanvasRenderingContext2D | null;
   private readonly brightCtx: CanvasRenderingContext2D | null;
   private readonly tintedBrightCtx: CanvasRenderingContext2D | null;
   private readonly tightCtx: CanvasRenderingContext2D | null;
@@ -711,18 +862,25 @@ export class WaterfallBufferPipeline {
 
   private readonly baseImg: ImageData | null;
   private readonly trailImg: ImageData | null;
+  private readonly burnInImg: ImageData | null;
   private readonly brightImg: ImageData | null;
   private readonly tintedBrightImg: ImageData | null;
+  private readonly instantField: Float32Array;
   private readonly persistenceField: Float32Array;
+  private readonly burnInField: Float32Array;
   private lastTintSig = '';
+  private lastBurnInSig = '';
 
   constructor(cols: number, rows: number) {
     this.cols = cols;
     this.rows = rows;
+    this.instantField = new Float32Array(cols * rows);
     this.persistenceField = new Float32Array(cols * rows);
+    this.burnInField = new Float32Array(cols * rows);
 
     this.baseCanvas = this.createCanvas(cols, rows);
     this.trailCanvas = this.createCanvas(cols, rows);
+    this.burnInCanvas = this.createCanvas(cols, rows);
     this.brightCanvas = this.createCanvas(cols, rows);
     this.tintedBrightCanvas = this.createCanvas(cols, rows);
     this.tightCanvas = this.createCanvas(Math.max(14, Math.round(cols * 0.52)), Math.max(8, Math.round(rows * 0.52)));
@@ -731,6 +889,7 @@ export class WaterfallBufferPipeline {
 
     this.baseCtx = this.baseCanvas.getContext('2d');
     this.trailCtx = this.trailCanvas.getContext('2d');
+    this.burnInCtx = this.burnInCanvas.getContext('2d');
     this.brightCtx = this.brightCanvas.getContext('2d');
     this.tintedBrightCtx = this.tintedBrightCanvas.getContext('2d');
     this.tightCtx = this.tightCanvas.getContext('2d');
@@ -739,6 +898,7 @@ export class WaterfallBufferPipeline {
 
     this.baseImg = this.baseCtx ? this.baseCtx.createImageData(cols, rows) : null;
     this.trailImg = this.trailCtx ? this.trailCtx.createImageData(cols, rows) : null;
+    this.burnInImg = this.burnInCtx ? this.burnInCtx.createImageData(cols, rows) : null;
     this.brightImg = this.brightCtx ? this.brightCtx.createImageData(cols, rows) : null;
     this.tintedBrightImg = this.tintedBrightCtx ? this.tintedBrightCtx.createImageData(cols, rows) : null;
   }
@@ -750,7 +910,11 @@ export class WaterfallBufferPipeline {
     return c;
   }
 
-  /** Seeds full history & phosphor persistence trails so frame 1 or profile switches are immediately rich. */
+  /**
+   * Seeds full history & phosphor persistence trails so frame 1 or profile switches are immediately rich.
+   * When `preserveBurnIn` is true (e.g. during live waveform profile switches), existing screen-fixed
+   * phosphor burn-in stays etched on the CRT glass and decays naturally behind the new profile.
+   */
   seed(
     baseTime: number,
     outerRingVelocityDeg = 0,
@@ -758,8 +922,15 @@ export class WaterfallBufferPipeline {
     energyIntensity = 1.0,
     persistence = 0.78,
     profile: WaterfallWaveformProfileId = 'harmonic-resonance',
+    burnInEnabled = true,
+    burnInDecay = 0.72,
+    preserveBurnIn = false,
   ): void {
+    this.instantField.fill(0);
     this.persistenceField.fill(0);
+    if (!preserveBurnIn) {
+      this.burnInField.fill(0);
+    }
     for (let step = this.rows - 1; step >= 0; step--) {
       const sampleT = baseTime - step * 0.048;
       this.pushRow(
@@ -773,6 +944,8 @@ export class WaterfallBufferPipeline {
           energyIntensity,
           persistence,
           profile,
+          burnInEnabled,
+          burnInDecay,
         },
         step === 0,
       );
@@ -792,6 +965,7 @@ export class WaterfallBufferPipeline {
     const brightData = brightImg.data;
 
     baseData.copyWithin(rowBytes, 0, baseData.length - rowBytes);
+    this.instantField.copyWithin(this.cols, 0, this.instantField.length - this.cols);
 
     const bins = computeSpectralRow(input);
     const decay = resolvePhosphorDecayParams(input.persistence ?? 0.78, 0.72);
@@ -806,6 +980,7 @@ export class WaterfallBufferPipeline {
 
     for (let col = 0; col < this.cols; col++) {
       const mag = bins[col];
+      this.instantField[col] = mag;
       const idx = col * 4;
       const [r, g, b, a] = spectralColorRGBA(mag);
       baseData[idx] = r;
@@ -813,6 +988,19 @@ export class WaterfallBufferPipeline {
       baseData[idx + 2] = b;
       baseData[idx + 3] = a;
     }
+
+    const burnInEnabled = input.burnInEnabled ?? true;
+    const burnParams = resolveBurnInDecayParams(input.burnInDecay ?? 0.72, burnInEnabled);
+    stepBurnInField(
+      this.burnInField,
+      this.instantField,
+      this.persistenceField,
+      this.cols,
+      this.rows,
+      burnInEnabled,
+      burnParams.chargeRate,
+      burnParams.decayFactor,
+    );
 
     if (!uploadToCanvases) return;
 
@@ -830,7 +1018,8 @@ export class WaterfallBufferPipeline {
       const baseAlphaNorm = baseData[idx + 3] / 255;
       const instantPeak =
         baseAlphaNorm * ((baseData[idx] * 0.34 + baseData[idx + 1] * 0.42 + baseData[idx + 2] * 0.24) / 255);
-      const emissionDriver = Math.min(1, Math.max(instantPeak * 1.18, pVal * 0.96));
+      const burnBoost = burnInEnabled ? this.burnInField[i] * 0.36 : 0;
+      const emissionDriver = Math.min(1, Math.max(instantPeak * 1.18, pVal * 0.96, burnBoost));
 
       const [br, bg, bb, ba] = computeBloomThresholdRGBA(emissionDriver);
       brightData[idx] = br;
@@ -842,8 +1031,40 @@ export class WaterfallBufferPipeline {
     this.baseCtx?.putImageData(baseImg, 0, 0);
     this.trailCtx?.putImageData(trailImg, 0, 0);
     this.brightCtx?.putImageData(brightImg, 0, 0);
-    // Force immediate emission pyramid refresh on next render with active tint
+    // Force immediate emission pyramid & burn-in texture refresh on next render
     this.lastTintSig = '';
+    this.lastBurnInSig = '';
+  }
+
+  /**
+   * Renders the screen-fixed CRT phosphor burn-in afterimage field into `burnInCanvas`
+   * harmonized with the active real-time bloom color tint.
+   */
+  updateBurnInOverlay(palette: BloomTintPalette, tintMix: number, enabled: boolean): void {
+    const burnInImg = this.burnInImg;
+    if (!burnInImg || !this.burnInCtx) return;
+
+    const sig = `${enabled ? 1 : 0}|${palette.corona.r},${palette.corona.g},${palette.corona.b}|${Math.round(tintMix * 100)}`;
+    if (sig === this.lastBurnInSig) return;
+    this.lastBurnInSig = sig;
+
+    const data = burnInImg.data;
+    if (!enabled) {
+      data.fill(0);
+      this.burnInCtx.putImageData(burnInImg, 0, 0);
+      return;
+    }
+
+    const total = this.cols * this.rows;
+    for (let i = 0; i < total; i++) {
+      const idx = i * 4;
+      const [r, g, b, a] = computeBurnInRGBA(this.burnInField[i], palette.corona, tintMix);
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = a;
+    }
+    this.burnInCtx.putImageData(burnInImg, 0, 0);
   }
 
   /**
@@ -947,6 +1168,8 @@ export function renderWaterfallWithCrtPostFx(
     waterfallGlowBoost = 1.35,
     waterfallPersistence = 0.78,
     waterfallScanlineWake = 0.72,
+    waterfallBurnInEnabled = true,
+    waterfallBurnInDecay = 0.72,
     bloomTintPreset = 'optical',
     bloomTintMix = 0.55,
     scanlinePitchPx,
@@ -963,6 +1186,7 @@ export function renderWaterfallWithCrtPostFx(
     waterfallGlowBoost,
   );
   const decay = resolvePhosphorDecayParams(waterfallPersistence, waterfallScanlineWake);
+  const burnIn = resolveBurnInDecayParams(waterfallBurnInDecay, waterfallBurnInEnabled);
   const alphas = computeMultiPassEmissionAlphas(crt, opacity, waterfallPersistence);
   const palette = resolveRealtimeBloomTint(
     bloomTintPreset,
@@ -971,8 +1195,9 @@ export function renderWaterfallWithCrtPostFx(
     coreActiveBlend,
   );
 
-  // Execute real-time chromatic tinting shader across the multi-pass glow emission pyramid
+  // Execute real-time chromatic tinting shader & screen-fixed CRT burn-in overlay refresh
   pipeline.updateTintedEmissionPyramid(palette, bloomTintMix);
+  pipeline.updateBurnInOverlay(palette, bloomTintMix, waterfallBurnInEnabled);
 
   ctx.save();
 
@@ -1006,7 +1231,7 @@ export function renderWaterfallWithCrtPostFx(
     ctx.restore();
   }
 
-  // Clip internal CRT substrate, persistence trails, multi-pass emission, and scanlines to aperture
+  // Clip internal CRT substrate, burn-in ghosts, persistence trails, multi-pass emission & scanlines
   traceRoundedRect(ctx, x, y, width, height, cornerRadius);
   ctx.clip();
 
@@ -1014,6 +1239,16 @@ export function renderWaterfallWithCrtPostFx(
   ctx.globalAlpha = opacity;
   ctx.fillStyle = 'rgba(3, 9, 16, 0.88)';
   ctx.fillRect(x, y, width, height);
+
+  // Pass 1.5: Screen-Fixed CRT Phosphor Burn-In Persistence Trail Ghost Layer (substrate etch)
+  if (waterfallBurnInEnabled && burnIn.compositeAlpha > 0.015) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = Math.min(0.62, burnIn.compositeAlpha * opacity * 0.88);
+    ctx.drawImage(pipeline.burnInCanvas, x, y, width, height);
+    ctx.restore();
+  }
 
   // Pass 2: Temporal Scanline Persistence Trail Layer
   if (alphas.persistenceTrailAlpha > 0.02) {
@@ -1035,6 +1270,16 @@ export function renderWaterfallWithCrtPostFx(
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(pipeline.baseCanvas, x, y, width, height);
   ctx.restore();
+
+  // Pass 3.5: Subtle Phosphor Coating Burn-In Afterglow Shimmer (keeps etched ghosts readable over live sweep)
+  if (waterfallBurnInEnabled && burnIn.compositeAlpha > 0.015) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = Math.min(0.38, burnIn.compositeAlpha * opacity * 0.56 * crt.phosphorFlicker);
+    ctx.drawImage(pipeline.burnInCanvas, x, y, width, height);
+    ctx.restore();
+  }
 
   // Pass 4: Subtle CRT Phosphor Gun Chromatic Convergence Fringe
   if (alphas.tightCoreAlpha > 0.02) {

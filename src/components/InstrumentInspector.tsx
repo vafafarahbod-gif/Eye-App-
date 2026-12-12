@@ -19,6 +19,8 @@ interface InstrumentInspectorProps {
   waterfallGlowBoost: number;
   waterfallPersistence: number;
   waterfallScanlineWake: number;
+  waterfallBurnInEnabled: boolean;
+  waterfallBurnInDecay: number;
   waterfallBloomTintPreset: WaterfallBloomTintPreset;
   waterfallBloomTintMix: number;
   waterfallWaveformProfile: WaterfallWaveformProfileId;
@@ -43,6 +45,8 @@ export function InstrumentInspector({
   waterfallGlowBoost,
   waterfallPersistence,
   waterfallScanlineWake,
+  waterfallBurnInEnabled,
+  waterfallBurnInDecay,
   waterfallBloomTintPreset,
   waterfallBloomTintMix,
   waterfallWaveformProfile,
@@ -63,6 +67,8 @@ export function InstrumentInspector({
     waterfallGlowBoost,
     waterfallPersistence,
     waterfallScanlineWake,
+    waterfallBurnInEnabled,
+    waterfallBurnInDecay,
     waterfallBloomTintPreset,
     waterfallBloomTintMix,
     waterfallWaveformProfile,
@@ -74,6 +80,8 @@ export function InstrumentInspector({
     waterfallGlowBoost,
     waterfallPersistence,
     waterfallScanlineWake,
+    waterfallBurnInEnabled,
+    waterfallBurnInDecay,
     waterfallBloomTintPreset,
     waterfallBloomTintMix,
     waterfallWaveformProfile,
@@ -110,6 +118,9 @@ export function InstrumentInspector({
           fx.energyIntensity,
           fx.waterfallPersistence,
           activeProfile,
+          fx.waterfallBurnInEnabled,
+          fx.waterfallBurnInDecay,
+          fx.waterfallBurnInEnabled,
         );
       } else if (advanceRow) {
         pipeline.pushRow({
@@ -122,6 +133,8 @@ export function InstrumentInspector({
           energyIntensity: fx.energyIntensity,
           persistence: fx.waterfallPersistence,
           profile: activeProfile,
+          burnInEnabled: fx.waterfallBurnInEnabled,
+          burnInDecay: fx.waterfallBurnInDecay,
         });
       }
 
@@ -141,6 +154,8 @@ export function InstrumentInspector({
         waterfallGlowBoost: fx.waterfallGlowBoost,
         waterfallPersistence: fx.waterfallPersistence,
         waterfallScanlineWake: fx.waterfallScanlineWake,
+        waterfallBurnInEnabled: fx.waterfallBurnInEnabled,
+        waterfallBurnInDecay: fx.waterfallBurnInDecay,
         bloomTintPreset: fx.waterfallBloomTintPreset,
         bloomTintMix: fx.waterfallBloomTintMix,
         scanlinePitchPx: 2.2,
@@ -159,6 +174,9 @@ export function InstrumentInspector({
         fx.energyIntensity,
         fx.waterfallPersistence,
         fx.waterfallWaveformProfile,
+        fx.waterfallBurnInEnabled,
+        fx.waterfallBurnInDecay,
+        false,
       );
       drawInspectorWaterfall(initialT, false);
     }
