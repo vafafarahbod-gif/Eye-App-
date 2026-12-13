@@ -1,5 +1,6 @@
 import { INTERACTIVE_RINGS, RingSpec } from './instruments';
 import { DEFAULT_OUTER_RING_CONFIG, OuterRingConfig } from './outerRingPhysics';
+import { InterfacePhosphorProfileId } from './phosphorProfile';
 import {
   WaterfallBloomTintPreset,
   WaterfallWaveformProfileId,
@@ -17,6 +18,10 @@ export interface HudSettings {
   quality: RenderQuality;
   parallaxIntensity: number; // 0.0 .. 1.5
   quantumSuperposition: boolean;
+  holoProjectionGrid: boolean;
+  calibrationReticle: boolean;
+  webglDiagnosticsOverlay: boolean;
+  interfacePhosphorProfile: InterfacePhosphorProfileId;
   waterfallGlowBoost: number; // 0.3 .. 2.2
   waterfallPersistence: number; // 0.0 .. 1.0
   waterfallScanlineWake: number; // 0.0 .. 1.0
@@ -43,6 +48,9 @@ export interface HudSettings {
   spatialAudio: boolean;
   mechanicalDetents: boolean;
   audioIntensity: number; // 0.2 .. 1.6
+  spectrumGraticuleIntensity: number; // 0 .. 1
+  spectrumPersistence: number; // 0 .. 1
+  spectrumCrosshairsEnabled: boolean;
 
   // Outer measurement ring controls
   outerRingScrollSensitivity: number; // 0.25 .. 3.0
@@ -61,6 +69,10 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   quality: 'auto',
   parallaxIntensity: 0.65,
   quantumSuperposition: false,
+  holoProjectionGrid: false,
+  calibrationReticle: false,
+  webglDiagnosticsOverlay: false,
+  interfacePhosphorProfile: 'cyan',
   waterfallGlowBoost: 1.35,
   waterfallPersistence: 0.78,
   waterfallScanlineWake: 0.72,
@@ -86,6 +98,9 @@ export const DEFAULT_HUD_SETTINGS: HudSettings = {
   spatialAudio: true,
   mechanicalDetents: true,
   audioIntensity: 1.0,
+  spectrumGraticuleIntensity: 0.65,
+  spectrumPersistence: 0.65,
+  spectrumCrosshairsEnabled: true,
 
   outerRingScrollSensitivity: DEFAULT_OUTER_RING_CONFIG.scrollSensitivity,
   outerRingInertia: DEFAULT_OUTER_RING_CONFIG.inertia,

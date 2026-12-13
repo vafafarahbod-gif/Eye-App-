@@ -1,5 +1,6 @@
 import { InstrumentSpec, RingSpec } from './instruments';
 import { clamp, DEFAULT_HUD_SETTINGS, HudSettings } from './kinematics';
+import { computeEffectiveMasterGain } from './masterAudioControl';
 import { TickCrossEvent } from './outerRingPhysics';
 
 export type UiButtonPhase = 'hover' | 'press' | 'release' | 'activate' | 'deactivate';
@@ -39,6 +40,7 @@ export class HudAudioEngine {
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private masterGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
   private ambientBus: GainNode | null = null;
   private mechanicalBus: GainNode | null = null;
   private electronicBus: GainNode | null = null;
@@ -76,6 +78,7 @@ export class HudAudioEngine {
 
   private settings: HudSettings = { ...DEFAULT_HUD_SETTINGS };
   private unlocked = false;
+  private suspendedForMedia = false;
 
   // Rate-limiting & anti-collision timestamps (ms)
   private lastOuterTickMs = 0;
@@ -91,14 +94,52 @@ export class HudAudioEngine {
   }
 
   /**
+   * Suspends all synthesized Web Audio output while an external media overlay (e.g. MP4 intro video) is active.
+   */
+  public suspendForMedia(): void {
+    this.suspendedForMedia = true;
+    if (this.ctx && this.masterGain) {
+      const now = this.ctx.currentTime;
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.01);
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Restores synthesized Web Audio output according to the operator's current volume and mute settings.
+   */
+  public resumeFromMedia(): void {
+    if (!this.suspendedForMedia) return;
+    this.suspendedForMedia = false;
+    if (!this.ctx) return;
+    if (this.unlocked && this.ctx.state === 'suspended') {
+      void this.ctx
+        .resume()
+        .then(() => {
+          if (!this.suspendedForMedia) {
+            this.syncBusGains();
+          }
+        })
+        .catch(() => {});
+    } else {
+      this.syncBusGains();
+    }
+  }
+
+  /**
    * Respects browser autoplay restrictions: initializes or resumes AudioContext
    * strictly inside a permitted user gesture.
    */
   public unlock(): void {
+    if (this.suspendedForMedia) return;
     if (this.unlocked && this.ctx?.state === 'running') return;
     this.ensureGraph();
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().then(() => {
+        if (this.suspendedForMedia) return;
         this.unlocked = true;
         this.syncBusGains();
       });
@@ -128,8 +169,15 @@ export class HudAudioEngine {
     const masterGain = ctx.createGain();
     masterGain.gain.value = 0.0001;
 
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.smoothingTimeConstant = 0.74;
+    analyser.minDecibels = -92;
+    analyser.maxDecibels = -16;
+
     compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    masterGain.connect(analyser);
+    analyser.connect(ctx.destination);
 
     const makeBus = () => {
       const g = ctx.createGain();
@@ -148,6 +196,7 @@ export class HudAudioEngine {
     this.ctx = ctx;
     this.compressor = compressor;
     this.masterGain = masterGain;
+    this.analyser = analyser;
     this.ambientBus = ambientBus;
     this.mechanicalBus = mechanicalBus;
     this.electronicBus = electronicBus;
@@ -381,10 +430,19 @@ export class HudAudioEngine {
   private syncBusGains(): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
+    if (this.suspendedForMedia) {
+      this.masterGain.gain.setTargetAtTime(0.0001, now, 0.01);
+      return;
+    }
     const s = this.settings;
-    const activeMaster = s.muted || !s.soundEnabled ? 0.0001 : clamp(s.masterVolume * s.audioIntensity, 0.0001, 1.35);
+    const activeMaster = computeEffectiveMasterGain(
+      s.masterVolume,
+      s.audioIntensity,
+      s.muted,
+      s.soundEnabled,
+    );
 
-    this.masterGain.gain.setTargetAtTime(activeMaster, now, 0.05);
+    this.masterGain.gain.setTargetAtTime(activeMaster, now, 0.025);
     this.ambientBus?.gain.setTargetAtTime(clamp(s.ambientVolume, 0, 1.2), now, 0.08);
     this.mechanicalBus?.gain.setTargetAtTime(clamp(s.mechanicalVolume, 0, 1.2), now, 0.04);
     this.electronicBus?.gain.setTargetAtTime(clamp(s.electronicVolume, 0, 1.2), now, 0.04);
@@ -395,7 +453,8 @@ export class HudAudioEngine {
 
   private isAudible(): boolean {
     return Boolean(
-      this.ctx &&
+      !this.suspendedForMedia &&
+        this.ctx &&
         this.unlocked &&
         this.ctx.state === 'running' &&
         !this.settings.muted &&
@@ -1227,6 +1286,102 @@ export class HudAudioEngine {
     src.start(now, Math.random() * 0.5, 0.025);
   }
 
+  /**
+   * Samples live FFT magnitude and optional time-domain waveform bytes directly
+   * from the master Web Audio AnalyserNode into caller-allocated buffers.
+   */
+  public sampleSpectrum(
+    freqOut: Uint8Array<ArrayBuffer>,
+    waveOut?: Uint8Array<ArrayBuffer>,
+  ): { active: boolean; sampleRate: number; fftSize: number } {
+    if (!this.analyser || !this.ctx || this.ctx.state !== 'running') {
+      freqOut.fill(0);
+      if (waveOut) waveOut.fill(128);
+      return { active: false, sampleRate: 48000, fftSize: 1024 };
+    }
+    this.analyser.getByteFrequencyData(freqOut);
+    if (waveOut) {
+      this.analyser.getByteTimeDomainData(waveOut);
+    }
+    return {
+      active: !this.settings.muted && this.settings.soundEnabled,
+      sampleRate: this.ctx.sampleRate,
+      fftSize: this.analyser.fftSize,
+    };
+  }
+
+  /**
+   * Emits a multi-band harmonic calibration chirp (sub-bass + swept mid + high crystal
+   * harmonic) through the Web Audio engine so the live FFT spectrum analyzer responds
+   * vividly across low, mid, and high bands on demand.
+   */
+  public playSpectrumTestSweep(): void {
+    this.unlock();
+    if (!this.ctx || !this.electronicBus || !this.coreBus) return;
+    if (this.settings.muted || !this.settings.soundEnabled) return;
+
+    const scheduleSweep = () => {
+      const ctx = this.ctx;
+      const coreBus = this.coreBus;
+      const electronicBus = this.electronicBus;
+      if (!ctx || !coreBus || !electronicBus || ctx.state !== 'running') return;
+      if (this.settings.muted || !this.settings.soundEnabled) return;
+
+      const now = ctx.currentTime;
+
+      // 1. Sub-bass anchor pulse (64 -> 92 Hz)
+      const subOsc = ctx.createOscillator();
+      subOsc.type = 'sine';
+      subOsc.frequency.setValueAtTime(64, now);
+      subOsc.frequency.exponentialRampToValueAtTime(92, now + 0.55);
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.0001, now);
+      subGain.gain.linearRampToValueAtTime(0.28, now + 0.04);
+      subGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+      subOsc.connect(subGain);
+      subGain.connect(coreBus);
+      subOsc.start(now);
+      subOsc.stop(now + 0.65);
+
+      // 2. Logarithmic midrange diagnostic sweep (240 Hz -> 3400 Hz)
+      const sweepOsc = ctx.createOscillator();
+      sweepOsc.type = 'triangle';
+      sweepOsc.frequency.setValueAtTime(240, now);
+      sweepOsc.frequency.exponentialRampToValueAtTime(3400, now + 0.52);
+      const sweepGain = ctx.createGain();
+      sweepGain.gain.setValueAtTime(0.0001, now);
+      sweepGain.gain.linearRampToValueAtTime(0.22, now + 0.03);
+      sweepGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+      sweepOsc.connect(sweepGain);
+      sweepGain.connect(electronicBus);
+      sweepOsc.start(now);
+      sweepOsc.stop(now + 0.62);
+
+      // 3. Crystalline mid-high & high-band harmonic triad (1.8 kHz, 4.2 kHz, 7.6 kHz)
+      const hiFreqs = [1800, 4200, 7600];
+      for (let i = 0; i < hiFreqs.length; i++) {
+        const hiOsc = ctx.createOscillator();
+        hiOsc.type = 'sine';
+        const startT = now + 0.04 + i * 0.05;
+        hiOsc.frequency.setValueAtTime(hiFreqs[i], startT);
+        const hiGain = ctx.createGain();
+        hiGain.gain.setValueAtTime(0.0001, startT);
+        hiGain.gain.linearRampToValueAtTime(0.17, startT + 0.03);
+        hiGain.gain.exponentialRampToValueAtTime(0.0001, startT + 0.44);
+        hiOsc.connect(hiGain);
+        hiGain.connect(electronicBus);
+        hiOsc.start(startT);
+        hiOsc.stop(startT + 0.48);
+      }
+    };
+
+    if (this.ctx.state === 'running') {
+      scheduleSweep();
+    } else if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().then(scheduleSweep).catch(() => {});
+    }
+  }
+
   public dispose(): void {
     try {
       this.subOscA?.stop();
@@ -1242,6 +1397,7 @@ export class HudAudioEngine {
       // Ignore audio teardown errors
     }
     this.ctx = null;
+    this.analyser = null;
     this.unlocked = false;
   }
 }

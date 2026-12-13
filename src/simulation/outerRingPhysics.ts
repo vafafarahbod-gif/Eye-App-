@@ -349,3 +349,59 @@ export function dragOuterRingByDeg(
     normalizedDeg: normalizeAngle360(nextAngle),
   };
 }
+
+export const DEFAULT_ANNULUS_IDLE_DEG_PER_SEC = 2.4;
+
+export interface AnnulusIdleOptions {
+  paused: boolean;
+  reducedMotion: boolean;
+  dragging: boolean;
+  speedDegPerSec?: number;
+}
+
+/**
+ * Advances the subtle continuous idle rotation of the outer graduated annulus.
+ * Pauses cleanly when prefers-reduced-motion is active, the stage is paused, or user is actively dragging.
+ */
+export function stepAnnulusIdleDeg(
+  currentIdleDeg: number,
+  dtSec: number,
+  options: AnnulusIdleOptions,
+): number {
+  if (
+    options.paused ||
+    options.reducedMotion ||
+    options.dragging ||
+    !Number.isFinite(dtSec) ||
+    dtSec <= 0
+  ) {
+    return currentIdleDeg;
+  }
+  const safeDt = Math.min(dtSec, 0.1);
+  const speed = options.speedDegPerSec ?? DEFAULT_ANNULUS_IDLE_DEG_PER_SEC;
+  return currentIdleDeg + speed * safeDt;
+}
+
+/**
+ * Computes the shortest signed angular delta in degrees between two polar angles in radians,
+ * handling the ±π branch cut seamlessly for continuous tangential dragging.
+ */
+export function computeShortestAngleDeltaDeg(prevAngleRad: number, nextAngleRad: number): number {
+  let deltaRad = nextAngleRad - prevAngleRad;
+  while (deltaRad > Math.PI) deltaRad -= Math.PI * 2;
+  while (deltaRad < -Math.PI) deltaRad += Math.PI * 2;
+  return (deltaRad * 180) / Math.PI;
+}
+
+/**
+ * Returns true when a normalized radial distance from stage center (0..0.5) falls inside
+ * the outer graduated dial band rather than over the fixed central iris photograph.
+ */
+export function isPointInOuterDialBand(
+  rNorm: number,
+  innerRadiusNorm: number,
+  outerRadiusNorm = 0.505,
+): boolean {
+  return Number.isFinite(rNorm) && rNorm >= innerRadiusNorm && rNorm <= outerRadiusNorm;
+}
+

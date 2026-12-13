@@ -2,18 +2,17 @@
 
 @layer base {
   :root {
-    --hud-bg: #070D13;
-    --hud-navy: #102430;
-    --hud-steel: #20333E;
-    --hud-cyan: #36D4FF;
-    --hud-ice: #8CE8FF;
-    --hud-gold: #D8BD86;
-    --hud-amber: #FFA43A;
-    --hud-silver: #B5C2C8;
-    --hud-white: #E8F7FF;
-    --hud-core: #010409;
-    --font-display: 'Chakra Petch', system-ui, sans-serif;
+    --clinical-bg: #08101a;
+    --clinical-surface: #0f1a27;
+    --clinical-surface-elevated: #142233;
+    --clinical-border: rgba(138, 176, 204, 0.22);
+    --clinical-cyan: #38bdf8;
+    --clinical-ice: #7dd3fc;
+    --clinical-emerald: #34d399;
+    --clinical-amber: #f59e0b;
+    --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-fa: 'Vazirmatn', 'Tahoma', system-ui, sans-serif;
   }
 
   html,
@@ -23,11 +22,9 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: var(--hud-bg);
-    color: var(--hud-white);
-    font-family: var(--font-display);
-    overflow: hidden;
-    touch-action: none;
+    background-color: var(--clinical-bg);
+    color: #f1f5f9;
+    font-family: var(--font-sans);
   }
 }
 
@@ -36,43 +33,75 @@
   font-variant-numeric: tabular-nums;
 }
 
-.hud-slider {
+.font-fa {
+  font-family: var(--font-fa);
+}
+
+/* Precision clinical engineering blueprint grid matching the mockup */
+.clinical-grid-backdrop {
+  background-color: #08101a;
+  background-image:
+    radial-gradient(circle at 50% 52%, rgba(28, 63, 92, 0.26) 0%, rgba(10, 20, 32, 0.72) 52%, #070d16 100%),
+    linear-gradient(to right, rgba(118, 165, 202, 0.065) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(118, 165, 202, 0.065) 1px, transparent 1px);
+  background-size: 100% 100%, 44px 44px, 44px 44px;
+  background-position: center center, center center, center center;
+}
+
+/* Clinical range slider matching the circular cyan-ring thumb in the mockup */
+.clinical-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 3px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(181, 194, 200, 0.2);
+  background: rgba(148, 163, 184, 0.24);
   outline: none;
+  cursor: pointer;
 }
 
-.hud-slider::-webkit-slider-thumb {
+.clinical-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #D8BD86;
-  border: 1.5px solid #070D13;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #0d1926;
+  border: 2px solid #53c7f0;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
   cursor: pointer;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms ease;
 }
 
-.hud-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.2);
-  background: #36D4FF;
+.clinical-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+  border-color: #93e5ff;
 }
 
-.hud-slider::-moz-range-thumb {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #D8BD86;
-  border: 1.5px solid #070D13;
+.clinical-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #0d1926;
+  border: 2px solid #53c7f0;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
   cursor: pointer;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hud-transition {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
   }
 }

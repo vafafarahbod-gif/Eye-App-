@@ -62,6 +62,10 @@ export const ringLayerFragmentShader = /* glsl */ `
   uniform float uHighlight;
   uniform float uMetallicSweep;
   uniform int uLayerMode; // 0: static frame/deck, 1: mechanical ring, 2: radial fiber field, 3: aperture
+  uniform vec3 uProfilePrimary;
+  uniform vec3 uProfileAccent;
+  uniform vec3 uProfileShadow;
+  uniform float uProfileMix;
 
   varying vec2 vUv;
 
@@ -155,6 +159,16 @@ export const ringLayerFragmentShader = /* glsl */ `
       }
     }
 
+    if (uProfileMix > 0.001) {
+      float outLum = dot(col, vec3(0.299, 0.587, 0.114));
+      float warmBias = clamp((col.r - col.b) * 1.45 + 0.22, 0.0, 1.0);
+      vec3 midTint = mix(uProfilePrimary, uProfileAccent, warmBias);
+      float specLift = smoothstep(0.70, 1.0, outLum) * 0.52;
+      float shadowW = clamp(1.0 - outLum * 3.2, 0.0, 1.0) * 0.32;
+      vec3 regraded = outLum * (midTint * 1.18 + specLift * (1.0 - midTint)) + uProfileShadow * shadowW;
+      col = mix(col, clamp(regraded, 0.0, 1.25), uProfileMix);
+    }
+
     gl_FragColor = vec4(col, alpha);
     #include <colorspace_fragment>
   }
@@ -177,7 +191,17 @@ export const radialPulseFragmentShader = /* glsl */ `
   uniform float uCoreActive;
   uniform float uPulseRadius;
   uniform float uPulseStrength;
+  uniform vec4 uShockwaves[4]; // x=radius, y=strength, z=width, w=progress
+  uniform float uPulseFrequency;
+  uniform float uHarmonicRatio;
+  uniform float uHarmonicDepth;
+  uniform float uPupilBreathing;
   uniform float uQuantumBlend;
+  uniform vec3 uProfilePrimary;
+  uniform vec3 uProfileAccent;
+  uniform float uProfileMix;
+  uniform float uLayerOpacity;
+  uniform float uChamberOuterR;
   varying vec2 vUv;
 
   float hash11(float p) {
@@ -192,8 +216,9 @@ export const radialPulseFragmentShader = /* glsl */ `
     float r = length(p);
     float angle = atan(p.y, p.x);
 
-    // Constrain strictly to the radial fiber-optic chamber (0.064 .. 0.312)
-    float chamberMask = smoothstep(0.064, 0.078, r) * (1.0 - smoothstep(0.285, 0.314, r));
+    // Constrain to the radial chamber (0.064 .. uChamberOuterR; 0.314 in optical-core, 0.486 in iris-image)
+    float outerR = max(0.285, uChamberOuterR);
+    float chamberMask = smoothstep(0.064, 0.078, r) * (1.0 - smoothstep(outerR - 0.029, outerR, r));
     if (chamberMask < 0.001) discard;
 
     // 180 fine radial fiber-optic channels
@@ -209,7 +234,8 @@ export const radialPulseFragmentShader = /* glsl */ `
     // Outward cyan energy pulse along radial pathways
     float speedOut = 0.14 + seed * 0.16;
     float headOut = fract(seed + uTime * speedOut * (1.0 + uCoreActive * 0.45));
-    float rNorm = clamp((r - 0.068) / 0.235, 0.0, 1.0);
+    float chamberSpan = max(0.235, outerR - 0.079);
+    float rNorm = clamp((r - 0.068) / chamberSpan, 0.0, 1.0);
     float distOut = rNorm - headOut;
     float trailOut = exp(-abs(distOut) * 26.0) * smoothstep(-0.14, 0.0, distOut) * (1.0 - smoothstep(0.0, 0.03, distOut));
     // Emphasize inner/mid cyan corona
@@ -223,13 +249,36 @@ export const radialPulseFragmentShader = /* glsl */ `
     float rightGoldBias = 0.55 + 0.45 * cos(angle + 0.15);
     float goldZone = smoothstep(0.18, 0.72, rNorm) * rightGoldBias;
 
-    // Periodic delicate circular energy wave
-    float autoWaveR = 0.072 + fract(uTime * 0.13) * 0.245;
-    float autoWaveFade = sin(fract(uTime * 0.13) * 3.14159265);
-    float autoRing = exp(-pow((r - autoWaveR) * 95.0, 2.0)) * autoWaveFade * 0.22;
+    // Multi-wave smooth radial shockwave ripples (4 concurrent ease-out waves with soft halo + harmonic wake)
+    float smoothShockSum = 0.0;
+    float wakeSum = 0.0;
+    for (int i = 0; i < 4; i++) {
+      vec4 sw = uShockwaves[i];
+      if (sw.y > 0.001) {
+        float wCore = max(0.009, sw.z);
+        float wHalo = wCore * 2.45;
+        float d = r - sw.x;
+        float crest = exp(-(d * d) / (2.0 * wCore * wCore));
+        float halo = exp(-(d * d) / (2.0 * wHalo * wHalo)) * 0.42;
+        // Real-time tunable frequency harmonic wake behind the primary wavefront (d < 0)
+        float behind = smoothstep(0.010, -wCore * 1.15, d) * smoothstep(-wCore * (4.2 + uHarmonicDepth * 2.4), -wCore * 1.0, d);
+        float kHarm = (68.0 + uPulseFrequency * 18.0) * max(1.0, uHarmonicRatio);
+        float overtone1 = 0.5 + 0.5 * cos(d * kHarm);
+        float overtone2 = 0.5 + 0.5 * cos(d * kHarm * 2.0 + 0.6);
+        float harmonicWake = behind * (overtone1 * 0.72 + overtone2 * 0.28) * uHarmonicDepth * 0.52;
+        smoothShockSum += (crest * 0.85 + halo) * sw.y;
+        wakeSum += harmonicWake * sw.y;
+      }
+    }
 
-    // Interactive click shockwave
-    float clickRing = exp(-pow((r - uPulseRadius) * 65.0, 2.0)) * uPulseStrength * 0.85;
+    // Soft asymptotic compression prevents additive white-out when 3-4 ripples overlap at high Hz
+    float compressedShock = smoothShockSum / (1.0 + smoothShockSum * 1.15);
+    float compressedWake = wakeSum / (1.0 + wakeSum * 1.25);
+
+    // Frequency-synchronized inner pupil breathing corona (subtle translucent cyan aura)
+    float pupilCorona = exp(-pow((r - 0.078) / 0.024, 2.0)) * (0.04 + 0.11 * uPupilBreathing) * uCoreActive;
+    float clickRing = compressedShock * 0.44 + compressedWake * 0.42 + pupilCorona;
+    float autoRing = 0.0;
 
     // Fine rotating optical scanner hairline
     float scanAngle = mod(uTime * 0.28, 6.2831853) - 3.14159265;
@@ -279,8 +328,15 @@ export const radialPulseFragmentShader = /* glsl */ `
       col += qChordCol * entangleChords * uQuantumBlend;
     }
 
-    float intensity = uEnergyIntensity * (0.78 + uCoreActive * 0.42 + uQuantumBlend * 0.22);
+    float intensity = uEnergyIntensity * (0.78 + uCoreActive * 0.42 + uQuantumBlend * 0.22) * uLayerOpacity;
     col *= chamberMask * intensity;
+
+    if (uProfileMix > 0.001) {
+      float pLum = dot(col, vec3(0.299, 0.587, 0.114));
+      float pWarm = clamp((col.r - col.b) * 1.35 + 0.25, 0.0, 1.0);
+      vec3 pTint = mix(uProfilePrimary, uProfileAccent, pWarm);
+      col = mix(col, pLum * pTint * 1.35, uProfileMix);
+    }
 
     float alpha = clamp(length(col), 0.0, 0.92);
     gl_FragColor = vec4(col, alpha);
@@ -298,8 +354,14 @@ export const particleVertexShader = /* glsl */ `
   uniform float uCoreActive;
   uniform float uPulseRadius;
   uniform float uPulseStrength;
+  uniform vec4 uShockwaves[4];
   uniform float uRingAngleCircuit;
   uniform float uQuantumBlend;
+  uniform vec3 uProfilePrimary;
+  uniform vec3 uProfileAccent;
+  uniform float uProfileMix;
+  uniform float uLayerOpacity;
+  uniform float uIrisMode;
 
   attribute float aAngle;
   attribute vec2 aRadiusBounds;
@@ -409,12 +471,36 @@ export const particleVertexShader = /* glsl */ `
       sizeScale = mix(sizeScale, sizeScale * (1.65 + 0.95 * probAmp), uQuantumBlend);
     }
 
-    // Shockwave surge response
-    float waveDist = abs(r - uPulseRadius);
-    float waveHit = exp(-waveDist * waveDist * 1100.0) * uPulseStrength;
-    sizeScale += waveHit * 1.1;
-    alpha = clamp(alpha * (0.66 + uEnergyIntensity * 0.34 + waveHit * 0.85), 0.0, 1.0);
-    col = mix(col, vec3(0.91, 0.97, 1.0), waveHit * 0.55);
+    // In iris-image mode, omit peripheral left-track beads and extend radial flow cleanly across the iris stroma
+    if (uIrisMode > 0.5) {
+      if (aKind >= 2.5) {
+        alpha = 0.0;
+      } else {
+        r = mix(r, min(0.472, 0.068 + (r - 0.068) * 1.46), 1.0);
+      }
+    }
+
+    // Smooth multi-wave shockwave surge response (particles surf every concurrent ripple smoothly)
+    float waveHit = 0.0;
+    for (int i = 0; i < 4; i++) {
+      vec4 sw = uShockwaves[i];
+      if (sw.y > 0.001) {
+        float wd = r - sw.x;
+        float ww = max(0.014, sw.z * 1.45);
+        waveHit += exp(-(wd * wd) / (2.0 * ww * ww)) * sw.y;
+      }
+    }
+    waveHit = clamp(waveHit, 0.0, 1.35);
+    sizeScale += waveHit * 1.05;
+    alpha = clamp(alpha * (0.66 + uEnergyIntensity * 0.34 + waveHit * 0.82) * uLayerOpacity, 0.0, 1.0);
+    col = mix(col, vec3(0.91, 0.97, 1.0), min(0.65, waveHit * 0.52));
+
+    if (uProfileMix > 0.001) {
+      float ptLum = dot(col, vec3(0.299, 0.587, 0.114));
+      float ptWarm = clamp((col.r - col.b) * 1.35 + 0.28, 0.0, 1.0);
+      vec3 ptTint = mix(uProfilePrimary, uProfileAccent, ptWarm);
+      col = mix(col, mix(ptTint, vec3(1.0), smoothstep(0.75, 1.0, ptLum) * 0.45), uProfileMix);
+    }
 
     float worldR = r * 2.0;
     float zQuantum = localQuantum * 0.016 * spinWave;
@@ -477,6 +563,9 @@ export const coreLensFragmentShader = /* glsl */ `
   uniform float uCoreHover;
   uniform float uEnergyIntensity;
   uniform float uQuantumBlend;
+  uniform vec3 uProfilePrimary;
+  uniform vec3 uProfileAccent;
+  uniform float uProfileMix;
   varying vec3 vNormal;
   varying vec3 vViewPos;
   varying vec2 vUv;
@@ -521,7 +610,258 @@ export const coreLensFragmentShader = /* glsl */ `
       col += qHorizonCol * (fresnel * 0.82 + qRing * 0.34) * uQuantumBlend * uEnergyIntensity;
     }
 
+    if (uProfileMix > 0.001) {
+      float cLum = dot(col, vec3(0.299, 0.587, 0.114));
+      float cWarm = clamp((col.r - col.b) * 1.2 + 0.2, 0.0, 1.0);
+      vec3 cTint = mix(uProfilePrimary, uProfileAccent, cWarm);
+      float specKeep = smoothstep(0.55, 0.95, cLum) * 0.6;
+      vec3 cOut = cLum * (cTint * 1.15 + specKeep * (1.0 - cTint));
+      // Keep deep obsidian interior pure black
+      col = mix(col, cOut, uProfileMix * smoothstep(0.02, 0.18, cLum));
+    }
+
     gl_FragColor = vec4(col, 1.0);
     #include <colorspace_fragment>
   }
 `;
+
+/**
+ * Iris Image Stage Shader:
+ * Preserves the exact supplied blue iris photograph RGB texture 1:1 while analytically
+ * cropping black margins to the Optical Core circular footprint and layering only subtle
+ * interactive shockwave illumination expanding from the actual pupil coordinates.
+ */
+export const irisPhotoVertexShader = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+export const irisPhotoFragmentShader = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform sampler2D uCustomIrisMap;
+  uniform float uHasCustomIris;     // 1.0 when local Upload or Infrared image replaces central photo
+  uniform vec2 uCustomOffset;       // Operator center offset [-0.45..0.45]
+  uniform float uCustomScale;       // Operator zoom scale [0.5..3.0]
+  uniform vec2 uCustomAspectScale;  // Cover-fit aspect multiplier (scaleX, scaleY)
+  uniform vec2 uIrisCenter;         // Atlas plate center in top-down photo [0..1] = (1024/2048, 1035/2048)
+  uniform float uUvScale;           // (915/2048) / uOuterR
+  uniform float uOuterR;            // Atlas outer circular radius in stage UV (~0.488)
+  uniform float uPhotoR;            // Central iris photo radius in stage UV (~0.3093)
+  uniform vec2 uPupilCenter;        // Central iris center in top-down stage [0..1]
+  uniform float uViewMode;          // 0=RGB/IR, 1=Spectral RGB channel, 2=Luminance 3D Relief
+  uniform float uSpectralChannel;   // 0=R, 1=G, 2=B, 3=Lum, 4=R-B contrast
+  uniform float uReliefStrength;    // Luminance relief gradient gain [0.5..4.0]
+  uniform float uReliefAzimuth;     // Directional light azimuth in radians
+  uniform float uContrast;          // Optical contrast adjustment [0.5..1.8]
+  uniform float uInfraredFilter;    // 1.0 applies clinical near-IR optical luminance pass on RGB sources
+  uniform float uAtlasRingAlpha;    // 0.0 masks to crisp central iris circle (SVG renders dial); 1.0 includes baked plate ring
+  uniform float uPulseRadius;
+  uniform float uPulseStrength;
+  uniform vec4 uShockwaves[4];     // x=radius, y=strength, z=width, w=progress
+  uniform float uPulseFrequency;    // Hz (0.2 .. 2.4)
+  uniform float uHarmonicRatio;     // Overtone multiple (1.0 .. 5.0)
+  uniform float uHarmonicDepth;     // Overtone richness (0.0 .. 1.0)
+  uniform float uPupilBreathing;    // Smooth 0..1 harmonic pupil breath value
+  uniform float uCoreActive;
+  uniform float uCoreHover;
+  uniform float uEnergyIntensity;
+  varying vec2 vUv;
+
+  vec3 sampleCentralIris(vec2 stageImg) {
+    if (uHasCustomIris > 0.5) {
+      vec2 irisNorm = (stageImg - 0.5) / max(0.001, uPhotoR);
+      vec2 imgCoord = vec2(0.5) + ((irisNorm * 0.5) / max(0.2, uCustomScale) - uCustomOffset) * uCustomAspectScale;
+      vec2 texUv = vec2(imgCoord.x, 1.0 - imgCoord.y);
+      float inBounds = step(0.0, texUv.x) * step(texUv.x, 1.0) * step(0.0, texUv.y) * step(texUv.y, 1.0);
+      vec3 sampled = texture2D(uCustomIrisMap, clamp(texUv, 0.0, 1.0)).rgb;
+      return mix(vec3(0.02, 0.04, 0.06), sampled, inBounds);
+    }
+    vec2 plateCoord = uIrisCenter + (stageImg - 0.5) * uUvScale;
+    vec2 plateUv = vec2(plateCoord.x, 1.0 - plateCoord.y);
+    return texture2D(uMap, clamp(plateUv, 0.0, 1.0)).rgb;
+  }
+
+  float rec709Lum(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+  }
+
+  void main() {
+    // Convert Three.js bottom-up vUv to top-down stage image space [0..1]
+    vec2 stageImg = vec2(vUv.x, 1.0 - vUv.y);
+    float rStage = length(stageImg - 0.5);
+
+    // Strictly mask circular atlas at r = 915px (eliminates baked top/bottom toolbar strips)
+    float outerAlpha = 1.0 - smoothstep(uOuterR - 0.005, uOuterR + 0.002, rStage);
+    if (outerAlpha < 0.002) discard;
+
+    // Circular mask strictly isolating the central iris photo (r <= 580px on 2048px plate)
+    float photoMask = 1.0 - smoothstep(uPhotoR - 0.003, uPhotoR + 0.001, rStage);
+    float effectiveAlpha = mix(photoMask, outerAlpha, clamp(uAtlasRingAlpha, 0.0, 1.0));
+    if (effectiveAlpha < 0.002) discard;
+
+    // Sample outer atlas ring & clock dial from reference plate only when uAtlasRingAlpha > 0
+    vec3 plateCol = vec3(0.0);
+    if (uAtlasRingAlpha > 0.005) {
+      vec2 plateCoord = uIrisCenter + (stageImg - 0.5) * uUvScale;
+      vec2 plateUv = vec2(plateCoord.x, 1.0 - plateCoord.y);
+      plateCol = texture2D(uMap, clamp(plateUv, 0.0, 1.0)).rgb;
+    }
+
+    // Evaluate 4 concurrent smooth radial shockwaves for subtle optical stromal refraction & glow
+    vec2 fromPupil = stageImg - uPupilCenter;
+    float distPupil = length(fromPupil);
+    vec2 radialDir = distPupil > 0.0005 ? fromPupil / distPupil : vec2(0.0);
+
+    float rippleRefract = 0.0;
+    float rippleCrestGlow = 0.0;
+    float rippleHaloGlow = 0.0;
+    float rippleWakeGlow = 0.0;
+
+    if (photoMask > 0.001) {
+      // Taper refraction smoothly to zero at pupil center and outer iris rim so geometry stays pristine
+      float refractEnv = smoothstep(0.045, 0.095, distPupil) * (1.0 - smoothstep(uPhotoR - 0.045, uPhotoR - 0.004, distPupil));
+      for (int i = 0; i < 4; i++) {
+        vec4 sw = uShockwaves[i];
+        if (sw.y > 0.001) {
+          float wCore = max(0.011, sw.z);
+          float wHalo = wCore * 2.6;
+          float d = distPupil - sw.x;
+          float gaussCore = exp(-(d * d) / (2.0 * wCore * wCore));
+          float gaussHalo = exp(-(d * d) / (2.0 * wHalo * wHalo));
+
+          // Derivative of Gaussian gives a smooth radial optical lens swell/trough along the wavefront
+          float lensSlope = -(d / (wCore * wCore)) * gaussCore * wCore;
+
+          // Real-time tunable trailing harmonic overtones behind the advancing crest
+          float trailingBand = smoothstep(0.008, -wCore * 1.15, d) * smoothstep(-wCore * (4.4 + uHarmonicDepth * 2.4), -wCore * 1.0, d);
+          float kHarm = (68.0 + uPulseFrequency * 18.0) * max(1.0, uHarmonicRatio);
+          float harmonicPrimary = 0.5 + 0.5 * cos(d * kHarm);
+          float harmonicOvertone = 0.5 + 0.5 * cos(d * kHarm * 2.0 + 0.5);
+          float harmonicWave = harmonicPrimary * 0.72 + harmonicOvertone * 0.28;
+          float harmonicLens = sin(d * kHarm) * trailingBand * uHarmonicDepth * 0.22;
+
+          rippleRefract += (lensSlope + harmonicLens) * sw.y * refractEnv;
+
+          rippleCrestGlow += gaussCore * sw.y;
+          rippleHaloGlow += gaussHalo * sw.y * 0.45;
+          rippleWakeGlow += trailingBand * harmonicWave * sw.y * uHarmonicDepth * 0.56;
+        }
+      }
+    }
+
+    vec2 refractedStageImg = stageImg + radialDir * clamp(rippleRefract * 0.0042, -0.0048, 0.0048);
+    vec3 centralCol = sampleCentralIris(refractedStageImg);
+
+    // Apply optical inspection transforms ONLY inside the central iris photo circle
+    if (photoMask > 0.001) {
+      // Apply real-time optical contrast curve around mid-gray
+      centralCol = clamp((centralCol - 0.5) * max(0.4, uContrast) + 0.5, 0.0, 1.0);
+
+      if (uInfraredFilter > 0.5 && uViewMode < 0.5) {
+        // Near-IR stromal depth contrast pass (emphasizes deep crypts & collarette ridge)
+        float irLum = clamp(dot(centralCol, vec3(0.58, 0.30, 0.12)) * 1.15, 0.0, 1.0);
+        float deepContrast = smoothstep(0.04, 0.96, irLum);
+        vec3 irShadow = vec3(0.05, 0.06, 0.08);
+        vec3 irMid = vec3(0.76, 0.42, 0.34);
+        vec3 irHigh = vec3(0.98, 0.88, 0.82);
+        centralCol = deepContrast < 0.55
+          ? mix(irShadow, irMid, deepContrast / 0.55)
+          : mix(irMid, irHigh, (deepContrast - 0.55) / 0.45);
+      } else if (uViewMode > 0.5 && uViewMode < 1.5) {
+        // Real Spectral RGB Channel Inspection
+        if (uSpectralChannel < 0.5) {
+          float rVal = centralCol.r;
+          centralCol = vec3(rVal, rVal * 0.24, rVal * 0.16);
+        } else if (uSpectralChannel < 1.5) {
+          float gVal = centralCol.g;
+          centralCol = vec3(gVal * 0.18, gVal, gVal * 0.42);
+        } else if (uSpectralChannel < 2.5) {
+          float bVal = centralCol.b;
+          centralCol = vec3(bVal * 0.14, bVal * 0.62, bVal);
+        } else if (uSpectralChannel < 3.5) {
+          float lVal = rec709Lum(centralCol);
+          centralCol = vec3(lVal * 0.90, lVal * 0.96, lVal);
+        } else {
+          // Real R - B Chromatic Contrast map (cool cyan = B>R, warm amber = R>B)
+          float diff = clamp((centralCol.r - centralCol.b) * 1.65 + 0.5, 0.0, 1.0);
+          float lVal = rec709Lum(centralCol);
+          vec3 coolCol = vec3(0.12, 0.78, 0.98);
+          vec3 midCol = vec3(0.45, 0.56, 0.64);
+          vec3 warmCol = vec3(0.96, 0.68, 0.26);
+          vec3 ramp = diff < 0.5
+            ? mix(coolCol, midCol, diff * 2.0)
+            : mix(midCol, warmCol, (diff - 0.5) * 2.0);
+          centralCol = ramp * (0.30 + lVal * 1.15);
+        }
+      } else if (uViewMode >= 1.5) {
+        // Luminance-Based 3D Relief Preview (Sobel optical brightness gradient approximation)
+        float eps = 0.0022;
+        float tl = rec709Lum(sampleCentralIris(stageImg + vec2(-eps, -eps)));
+        float tc = rec709Lum(sampleCentralIris(stageImg + vec2(0.0, -eps)));
+        float tr = rec709Lum(sampleCentralIris(stageImg + vec2(eps, -eps)));
+        float ml = rec709Lum(sampleCentralIris(stageImg + vec2(-eps, 0.0)));
+        float mc = rec709Lum(centralCol);
+        float mr = rec709Lum(sampleCentralIris(stageImg + vec2(eps, 0.0)));
+        float bl = rec709Lum(sampleCentralIris(stageImg + vec2(-eps, eps)));
+        float bc = rec709Lum(sampleCentralIris(stageImg + vec2(0.0, eps)));
+        float br = rec709Lum(sampleCentralIris(stageImg + vec2(eps, eps)));
+
+        float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+        float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+        float gain = max(0.5, uReliefStrength) * 3.8;
+        vec3 N = normalize(vec3(-gx * gain, gy * gain, 1.0));
+
+        vec3 Lkey = normalize(vec3(cos(uReliefAzimuth) * 0.76, sin(uReliefAzimuth) * 0.76, 0.64));
+        vec3 Lrim = normalize(vec3(-cos(uReliefAzimuth) * 0.6, -sin(uReliefAzimuth) * 0.6, 0.45));
+        vec3 V = vec3(0.0, 0.0, 1.0);
+        vec3 H = normalize(Lkey + V);
+
+        float diffKey = max(0.0, dot(N, Lkey));
+        float diffRim = max(0.0, dot(N, Lrim));
+        float spec = pow(max(0.0, dot(N, H)), 26.0) * 0.45;
+        // Subtle contour elevation rings derived directly from luminance steps
+        float contour = smoothstep(0.92, 0.99, abs(sin(mc * 31.4159)));
+
+        vec3 baseTint = mix(vec3(0.08, 0.22, 0.30), centralCol * 1.05, 0.52);
+        vec3 lit = baseTint * (0.24 + diffKey * 0.98)
+                 + vec3(0.24, 0.84, 1.0) * diffRim * 0.24
+                 + vec3(0.95, 0.88, 0.72) * spec
+                 + vec3(0.22, 0.82, 1.0) * contour * 0.14;
+        centralCol = clamp(lit, 0.0, 1.2);
+      }
+    }
+
+    vec3 col = uAtlasRingAlpha > 0.005 ? mix(plateCol, centralCol, photoMask) : centralCol;
+
+    // Smooth multi-band radial shockwave illumination with soft tone-compression (preserves iris fiber detail at high Hz)
+    float lum = rec709Lum(col);
+    float radialProgress = smoothstep(0.07, uPhotoR, distPupil);
+    vec3 crestCol = mix(vec3(0.32, 0.88, 1.0), vec3(0.95, 0.84, 0.58), radialProgress * 0.72);
+    vec3 haloCol = mix(vec3(0.14, 0.68, 0.96), vec3(0.48, 0.82, 0.98), radialProgress * 0.5);
+    float totalShock = rippleCrestGlow / (1.0 + rippleCrestGlow * 1.25);
+    float totalHalo = (rippleHaloGlow + rippleWakeGlow) / (1.0 + (rippleHaloGlow + rippleWakeGlow) * 1.35);
+
+    // Preserve highlight headroom on already bright blue stromal fibers
+    float fiberHeadroom = clamp(1.12 - lum * 0.52, 0.36, 1.0);
+    col += (crestCol * totalShock * (0.18 + lum * 0.32) + haloCol * totalHalo * (0.09 + lum * 0.16))
+           * fiberHeadroom * photoMask * uEnergyIntensity;
+
+    // Gentle frequency-locked pupil margin breathing aura when diagnostic mode is active
+    float pupilBreathRing = exp(-pow((distPupil - 0.075) / 0.025, 2.0))
+                          * (0.025 + 0.075 * uPupilBreathing)
+                          * uCoreActive * photoMask;
+    col += vec3(0.24, 0.82, 1.0) * pupilBreathRing * uEnergyIntensity;
+
+    // Fine limbal hairline rim around iris photo perimeter
+    float photoRim = exp(-pow((rStage - (uPhotoR - 0.0025)) * 460.0, 2.0));
+    col += vec3(0.28, 0.82, 0.98) * photoRim * (0.14 + uCoreHover * 0.18 + uCoreActive * (0.22 + 0.08 * uPupilBreathing));
+
+    gl_FragColor = vec4(col, effectiveAlpha);
+    #include <colorspace_fragment>
+  }
+`;
+
+

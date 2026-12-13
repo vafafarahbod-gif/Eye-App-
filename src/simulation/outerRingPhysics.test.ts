@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyOuterRingScroll,
+  computeShortestAngleDeltaDeg,
   createInitialOuterRingState,
+  DEFAULT_ANNULUS_IDLE_DEG_PER_SEC,
   DEFAULT_OUTER_RING_CONFIG,
   dragOuterRingByDeg,
+  isPointInOuterDialBand,
   normalizeAngle360,
   normalizeWheelSteps,
+  stepAnnulusIdleDeg,
   stepOuterRingPhysics,
 } from './outerRingPhysics';
 
@@ -65,3 +69,48 @@ test('unlimited continuous rotation crosses 360 degrees without jumping', () => 
   assert.equal(dragged.normalizedDeg, 1.5);
   assert.equal(dragged.ticks[0]?.tier, 'major');
 });
+
+test('stepAnnulusIdleDeg advances smoothly when active and pauses under reducedMotion, paused, or dragging', () => {
+  const advanced = stepAnnulusIdleDeg(10, 0.05, {
+    paused: false,
+    reducedMotion: false,
+    dragging: false,
+  });
+  assert.ok(
+    Math.abs(advanced - (10 + DEFAULT_ANNULUS_IDLE_DEG_PER_SEC * 0.05)) < 1e-6,
+    'idle annulus advances continuously at default subtle rate',
+  );
+
+  assert.equal(
+    stepAnnulusIdleDeg(10, 0.05, { paused: false, reducedMotion: true, dragging: false }),
+    10,
+    'reduced motion halts continuous idle rotation',
+  );
+  assert.equal(
+    stepAnnulusIdleDeg(10, 0.05, { paused: true, reducedMotion: false, dragging: false }),
+    10,
+    'paused engine halts idle rotation',
+  );
+  assert.equal(
+    stepAnnulusIdleDeg(10, 0.05, { paused: false, reducedMotion: false, dragging: true }),
+    10,
+    'active drag suspends idle drift',
+  );
+});
+
+test('computeShortestAngleDeltaDeg wraps cleanly across ±π branch cut', () => {
+  const cwAcrossPi = computeShortestAngleDeltaDeg(Math.PI - 0.05, -Math.PI + 0.05);
+  assert.ok(cwAcrossPi > 0 && Math.abs(cwAcrossPi - (0.1 * 180) / Math.PI) < 1e-4);
+
+  const ccwAcrossPi = computeShortestAngleDeltaDeg(-Math.PI + 0.05, Math.PI - 0.05);
+  assert.ok(ccwAcrossPi < 0 && Math.abs(ccwAcrossPi + (0.1 * 180) / Math.PI) < 1e-4);
+});
+
+test('isPointInOuterDialBand distinguishes outer dial from fixed central iris photo', () => {
+  assert.equal(isPointInOuterDialBand(0.15, 0.309), false);
+  assert.equal(isPointInOuterDialBand(0.30, 0.309), false);
+  assert.equal(isPointInOuterDialBand(0.38, 0.309), true);
+  assert.equal(isPointInOuterDialBand(0.47, 0.309), true);
+  assert.equal(isPointInOuterDialBand(0.55, 0.309), false);
+});
+
